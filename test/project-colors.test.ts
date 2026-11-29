@@ -19,7 +19,7 @@ function project(doc: Document, id: string, name = "Same name", kind = "local") 
   header.setAttribute("data-app-action-sidebar-project-row", "");
   header.setAttribute("data-app-action-sidebar-project-id", id);
   header.setAttribute("data-app-action-sidebar-project-label", name);
-  header.innerHTML = `<span data-sidebar-project-drop-zone="project-icon"><svg></svg></span><span class="select-none"></span><button class="_Button_native_1" aria-label="More" aria-haspopup="menu"><span class="_ButtonInner_native_1"></span></button>`;
+  header.innerHTML = `<span data-sidebar-project-drop-zone="project-icon"><svg></svg></span><span id="project-label-${kind}-${id}"><span class="select-none" data-marquee-text></span></span><button class="Button-native" aria-label="More" aria-haspopup="menu"><span class="ButtonInner-native"></span></button>`;
   header.querySelector(".select-none")!.textContent = name;
   group.append(header);
   return { group, header };
@@ -380,81 +380,70 @@ test("sidebar replacement, changing identity and stop clean up all owned DOM", a
   } finally { h.dom.window.close(); }
 });
 
-test("project menu opens an accessible color dialog and native menu closes through Escape", async () => {
-  const h = setup();
+test("the inline project menu opens in place without inheriting the folder color", async () => {
+  const h = setup({ projectColors: { [key("/work/one")]: "pink" } });
   try {
-    // jsdom does not implement the browser's top-layer dialog methods.
+    // jsdom does not implement the browser's top-layer dialog and popover methods.
     h.dom.window.HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
     h.dom.window.HTMLDialogElement.prototype.close = function () {
       this.removeAttribute("open");
       this.dispatchEvent(new h.dom.window.Event("close"));
     };
+    const trigger = h.first.header.querySelector("button")!;
+    trigger.id = "project-overflow";
+    const surface = h.doc.createElement("div");
+    surface.setAttribute("popover", "auto");
+    surface.setAttribute("data-native-menu-root", "");
+    surface.setAttribute("data-native-menu-surface", "");
+    surface.innerHTML = '<div role="menu" aria-labelledby="project-overflow"></div>';
+    h.first.header.append(surface);
+    const menu = surface.firstElementChild!;
     await h.settle();
-    h.first.header.dispatchEvent(new h.dom.window.MouseEvent("contextmenu", { bubbles: true }));
-    const menu = h.doc.createElement("div");
-    menu.setAttribute("role", "menu");
     menu.setAttribute("data-state", "open");
-    menu.innerHTML = '<div class="native-menu-row cursor-interaction" role="menuitem"><div class="native-menu-content" data-menu-row-content>Rename</div></div>';
-    let escaped = false;
-    menu.addEventListener("keydown", event => { escaped = event.key === "Escape"; });
-    h.doc.body.append(menu);
     await h.settle();
-    const item = menu.querySelector(".codexdc-project-color-menu")! as HTMLElement;
+    assert.equal(menu.querySelector(".codexdc-project-color-menu"), null);
+    menu.innerHTML = '<button class="native-menu-row select-none" role="menuitem"><div class="native-menu-content" data-menu-row-content>Rename</div></button>';
+    await h.settle();
+    const item = menu.querySelector(".codexdc-project-color-menu") as HTMLButtonElement;
+    assert.equal(item.tagName, "BUTTON");
     assert.equal(item.getAttribute("role"), "menuitem");
     assert.equal(item.classList.contains("native-menu-row"), true);
     assert.equal(item.querySelector("[data-menu-row-content]")!.className, "native-menu-content");
+    const style = h.doc.querySelector<HTMLStyleElement>("#codexdc-project-colors-style")!;
+    const rule = Array.from(style.sheet!.cssRules).find(rule => "selectorText" in rule && String(rule.selectorText).includes("codexdc-project-preview-title")) as CSSStyleRule;
+    assert.ok(h.first.header.querySelector(".select-none")!.matches(rule.selectorText));
+    assert.equal(menu.querySelector(".native-menu-row")!.matches(rule.selectorText), false);
+    assert.equal(item.matches(rule.selectorText), false);
+
     item.click();
+    assert.equal(h.doc.querySelector("dialog"), null, "Wait for Codex to close the popover");
+    menu.removeAttribute("data-state");
+    surface.dispatchEvent(Object.assign(new h.dom.window.Event("toggle"), { newState: "closed" }));
     await h.settle();
-    assert.equal(escaped, true);
+    assert.equal(menu.querySelector(".codexdc-project-color-menu"), null);
     const dialog = h.doc.querySelector("dialog")!;
     assert.equal(dialog.getAttribute("aria-labelledby"), "codexdc-project-color-title");
     assert.equal(dialog.getAttribute("aria-describedby"), "codexdc-project-color-description");
     assert.equal(dialog.querySelectorAll(".codex-dialog-overlay").length, 1);
     assert.equal(dialog.querySelectorAll(".codex-dialog").length, 1);
-    assert.equal(dialog.querySelector("[data-codexdc-color-select]")!.getAttribute("data-codexdc-color-value"), "none");
+    assert.equal(dialog.querySelector("[data-codexdc-color-select]")!.getAttribute("data-codexdc-color-value"), "pink");
     const preview = dialog.querySelector(".codexdc-project-color-preview")!;
     assert.equal(preview.getAttribute("aria-label"), "Color preview");
     h.selectColor(dialog, "green");
-    assert.equal(h.first.group.hasAttribute(colorAttr), false);
+    assert.equal(h.first.group.getAttribute(colorAttr), "pink");
     assert.equal(preview.querySelectorAll(`[${colorAttr}="green"]`).length, 2);
     const apply = [...dialog.querySelectorAll("button")].find(button => button.textContent === "Apply")!;
-    assert.equal(apply.classList.contains("_Button_native_1"), true);
+    assert.equal(apply.classList.contains("Button-native"), true);
     assert.equal(apply.getAttribute("data-variant"), "soft");
     apply.click();
     assert.equal(h.first.group.getAttribute(colorAttr), "green");
     assert.equal(h.doc.querySelector("dialog"), null);
+    menu.setAttribute("data-state", "open");
+    await h.settle();
+    assert.equal(menu.querySelectorAll(".codexdc-project-color-menu").length, 1);
     h.controller.stop();
     assert.equal(menu.querySelector(".codexdc-project-color-menu"), null);
   } finally { h.dom.window.close(); }
-});
-
-test("overflow menu pointerdown is captured before mount and joins the native keyboard loop", async () => {
-  const h = setup();
-  try {
-    await h.settle();
-    h.first.header.querySelector("button")!.dispatchEvent(new h.dom.window.Event("pointerdown", { bubbles: true }));
-    const menu = h.doc.createElement("div");
-    menu.setAttribute("role", "menu");
-    menu.setAttribute("data-state", "open");
-    menu.innerHTML = '<button role="menuitem"><div data-menu-row-content>Rename</div></button><button role="menuitem"><div data-menu-row-content>Archive</div></button>';
-    h.doc.body.append(menu);
-    await h.settle();
-    const native = menu.querySelectorAll("button");
-    const custom = menu.querySelector(".codexdc-project-color-menu")! as HTMLElement;
-    (native[1] as HTMLButtonElement).focus();
-    native[1].dispatchEvent(new h.dom.window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
-    assert.equal(h.doc.activeElement, custom);
-    custom.dispatchEvent(new h.dom.window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
-    assert.equal(h.doc.activeElement, native[0]);
-    native[0].dispatchEvent(new h.dom.window.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
-    assert.equal(h.doc.activeElement, custom);
-    custom.dispatchEvent(new h.dom.window.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
-    assert.equal(h.doc.activeElement, native[1]);
-    h.first.header.removeAttribute("data-app-action-sidebar-project-row");
-    await h.settle();
-    assert.equal(h.first.group.hasAttribute(colorAttr), false);
-    assert.equal(h.first.header.hasAttribute(titleAttr), false);
-  } finally { h.cleanup(); }
 });
 
 test("project menu dropdown previews custom drafts in a popup and Cancel preserves the selection", async () => {
@@ -467,15 +456,7 @@ test("project menu dropdown previews custom drafts in a popup and Cancel preserv
       this.dispatchEvent(new h.dom.window.Event("close"));
     };
     async function open() {
-      h.first.header.dispatchEvent(new h.dom.window.MouseEvent("contextmenu", { bubbles: true }));
-      const menu = h.doc.createElement("div");
-      menu.setAttribute("role", "menu");
-      menu.setAttribute("data-state", "open");
-      menu.innerHTML = '<button role="menuitem"><div data-menu-row-content>Rename</div></button>';
-      h.doc.body.append(menu);
-      await h.settle();
-      (menu.querySelector(".codexdc-project-color-menu") as HTMLElement).click();
-      await h.settle();
+      h.first.header.dispatchEvent(new h.dom.window.Event("codexdc:open-project-color", { bubbles: true }));
       const dialog = h.doc.querySelector("dialog")!;
       h.selectColor(dialog, "custom");
       return dialog;
@@ -514,15 +495,7 @@ test("dialog preview shares Auto and tint styling, resets None, and blocks inval
     h.dom.window.HTMLDialogElement.prototype.showModal = function() { this.setAttribute("open", ""); };
     h.dom.window.HTMLDialogElement.prototype.close = function() { this.dispatchEvent(new h.dom.window.Event("close")); };
     await h.settle();
-    h.first.header.dispatchEvent(new h.dom.window.MouseEvent("contextmenu", { bubbles: true }));
-    const menu = h.doc.createElement("div");
-    menu.setAttribute("role", "menu");
-    menu.setAttribute("data-state", "open");
-    menu.innerHTML = '<button role="menuitem"><div data-menu-row-content>Rename</div></button>';
-    h.doc.body.append(menu);
-    await h.settle();
-    (menu.querySelector(".codexdc-project-color-menu") as HTMLElement).click();
-    await h.settle();
+    h.first.header.dispatchEvent(new h.dom.window.Event("codexdc:open-project-color", { bubbles: true }));
     const dialog = h.doc.querySelector("dialog")!;
     const preview = dialog.querySelector(".codexdc-project-color-preview")!;
     h.selectColor(dialog, "auto");

@@ -47,6 +47,46 @@ function page(body: string) {
   return { dom, install, settle };
 }
 
+test("project context menus get a native color action while the bridge is active", async () => {
+  const { dom, install } = page('<div data-app-action-sidebar-project-row data-app-action-sidebar-project-id="project"><span>Folder</span></div>');
+  const { document, MouseEvent, KeyboardEvent } = dom.window;
+  const header = document.querySelector("[data-app-action-sidebar-project-row]")!;
+  const title = header.firstElementChild!;
+  const stock = [{ id: "edit-project" }];
+  const original = () => stock;
+  const actionsRef = { current: { getContextMenuItems: original } };
+  (header as any).__reactFiber$test = {
+    memoizedProps: {},
+    return: { memoizedProps: { projectId: "project", actions: { props: { actionsRef } } }, return: null },
+  };
+  let selected = 0;
+  header.addEventListener("codexdc:open-project-color", () => { selected++; });
+  try {
+    await install(true);
+    const click = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    const fromContextMenu = () => title.dispatchEvent(click);
+    assert.equal(fromContextMenu(), true);
+    assert.equal(fromContextMenu(), true);
+    const items: any[] = actionsRef.current.getContextMenuItems();
+    assert.deepEqual(Array.from(items, item => item.id), ["edit-project", "codexdc-project-color"]);
+    assert.equal(stock.length, 1);
+    assert.equal(items[1].message.defaultMessage, "Project color…");
+    assert.equal(items[1].selectAfterClose, true);
+    items[1].onSelect();
+    assert.equal(selected, 1);
+
+    const oldHandle = actionsRef.current;
+    actionsRef.current = { getContextMenuItems: original };
+    header.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true }));
+    assert.equal(oldHandle.getContextMenuItems, original);
+    assert.equal(actionsRef.current.getContextMenuItems().length, 2);
+    await install(false);
+    assert.equal(actionsRef.current.getContextMenuItems, original);
+    items[1].onSelect();
+    assert.equal(selected, 1);
+  } finally { dom.window.close(); }
+});
+
 test("native picker bridge loads Appearance modules once, sends edits and unmounts removed or disabled controls", async () => {
   const { dom, install, settle } = page("<div data-codexdc-custom-picker data-codexdc-custom-value='#123456'></div>");
   const win = dom.window;

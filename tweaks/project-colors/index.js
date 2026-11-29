@@ -2,6 +2,7 @@
 
 const SIDEBAR = "[data-app-action-sidebar-scroll]";
 const HEADER = "[data-app-action-sidebar-project-row][data-app-action-sidebar-project-id]";
+const OPEN_MENU = "[role='menu'][data-state='open']";
 const GROUP = "[data-sidebar-project-kind][role='listitem']";
 const COLOR = "data-codexdc-project-color";
 const TINT = "data-codexdc-project-tint";
@@ -55,7 +56,7 @@ ${PALETTE.map(([id, , value]) => `[${COLOR}="${id}"] { --codexdc-project-accent:
   );
   border-radius: 8px;
 }
-[${COLOR}] [${TITLE}] .select-none,
+[${COLOR}] [${TITLE}] :is(span[id] > [data-marquee-text], .codexdc-project-preview-title):not([data-native-menu-surface] *),
 [${COLOR}] [${TITLE}] [data-sidebar-project-drop-zone="project-icon"] svg {
   color: color-mix(in srgb, var(--codexdc-project-accent) 80%, var(--color-text));
 }
@@ -118,13 +119,11 @@ function createProjectColors(api, doc) {
   const dirtyConversations = new Set();
   const sidebars = new Map();
   const dirty = new Set();
-  const menus = new Map();
+  const menuItems = new Map();
   const settingsRoots = new Set();
   let colors = api.storage.get(COLORS_KEY, {});
   let tint = api.storage.get(TINT_KEY, true);
   let frame = null;
-  let pendingMenu = null;
-  let menuTimer = null;
   let dialog = null;
   let stopped = false;
   let nextControlId = 0;
@@ -253,12 +252,24 @@ function createProjectColors(api, doc) {
     const observer = new win.MutationObserver(records => {
       for (const record of records) {
         if (record.type === "attributes") {
+          if (record.attributeName === "data-state") {
+            attachMenu(record.target);
+            continue;
+          }
           if (rows.has(record.target)) {
             dirty.add(record.target);
             schedule();
           } else scan(record.target);
         } else {
-          for (const node of record.addedNodes) scan(node);
+          const menu = record.target.nodeType === 1 && record.target.closest(OPEN_MENU);
+          if (menu) {
+            attachMenu(menu);
+            continue;
+          }
+          for (const node of record.addedNodes) {
+            scan(node);
+            for (const menu of matching(node, OPEN_MENU)) attachMenu(menu);
+          }
           const thread = record.target.nodeType === 1 && record.target.closest(THREAD);
           if (thread && !thread.closest(GROUP)) { dirtyConversations.add(thread); schedule(); }
           // Removing thread rows cannot affect the project ledger.
@@ -273,11 +284,12 @@ function createProjectColors(api, doc) {
       attributeFilter: [
         "data-app-action-sidebar-project-id", "data-app-action-sidebar-project-row",
         "data-app-action-sidebar-project-label", "data-sidebar-project-kind",
-        "data-app-action-sidebar-thread-id", "data-app-action-sidebar-thread-row",
+        "data-app-action-sidebar-thread-id", "data-app-action-sidebar-thread-row", "data-state",
       ],
     });
     sidebars.set(root, observer);
     scan(root);
+    for (const menu of root.querySelectorAll(OPEN_MENU)) attachMenu(menu);
   }
   function setColor(key, color, refreshSettings = true) {
     // Read at the time of the edit so other windows' selections are preserved.
@@ -443,7 +455,7 @@ function createProjectColors(api, doc) {
     // Reuse the app's Button component CSS from this project's native action.
     // The module class is discovered from the live DOM, never a build hash.
     const template = row.header.querySelector("button[aria-haspopup='menu']");
-    const buttonClass = [...template.classList].find(name => name.startsWith("_Button_"));
+    const buttonClass = [...template.classList].find(name => name.startsWith("Button-"));
     const innerClass = template.firstElementChild.className;
     function nativeButton(label, color = "secondary", variant = "soft") {
       const button = doc.createElement("button");
@@ -474,7 +486,7 @@ function createProjectColors(api, doc) {
     icon.setAttribute("data-sidebar-project-drop-zone", "project-icon");
     icon.append(row.header.querySelector("[data-sidebar-project-drop-zone='project-icon'] svg").cloneNode(true));
     const sampleTitle = doc.createElement("span");
-    sampleTitle.className = "select-none";
+    sampleTitle.className = "select-none codexdc-project-preview-title";
     sampleTitle.textContent = row.label;
     sampleHeader.append(icon, sampleTitle);
     sampleProject.append(sampleHeader);
@@ -529,19 +541,35 @@ function createProjectColors(api, doc) {
     doc.body.append(current);
     current.showModal();
   }
+  function openProjectColor(header) {
+    const row = rows.get(header);
+    if (row && header.isConnected) openPicker(row);
+  }
+  const onProjectColor = event => openProjectColor(event.target);
+
   function attachMenu(menu) {
-    if (!pendingMenu || !pendingMenu.header.isConnected || menu.querySelector(".codexdc-project-color-menu")) return;
-    const row = pendingMenu;
-    pendingMenu = null;
-    win.clearTimeout(menuTimer);
-    const template = menu.querySelector("[role='menuitem']:not([aria-haspopup]):not([aria-disabled='true'])");
-    const button = doc.createElement("div");
+    const existing = menuItems.get(menu);
+    if (!menu.matches(OPEN_MENU)) {
+      if (existing) { existing.remove(); menuItems.delete(menu); }
+      return;
+    }
+    if (existing?.isConnected) return;
+    const surface = menu.closest("[data-native-menu-surface]");
+    const header = surface?.closest(HEADER);
+    if (!surface?.hasAttribute("data-native-menu-root") || !header) return;
+    const trigger = doc.getElementById(menu.getAttribute("aria-labelledby"));
+    if (!trigger?.matches("button[aria-haspopup='menu']") || !header.contains(trigger)) return;
+    const template = menu.querySelector("button[role='menuitem']:not([aria-haspopup]):not(:disabled)");
+    const templateContent = template?.querySelector("[data-menu-row-content]");
+    if (!templateContent) return; // Codex can populate the open menu asynchronously.
+
+    const button = doc.createElement("button");
+    button.type = "button";
     button.className = `${template.className} codexdc-project-color-menu`;
     button.setAttribute("role", "menuitem");
     button.tabIndex = -1;
-    button.setAttribute("data-orientation", "vertical");
     const content = doc.createElement("div");
-    content.className = template.querySelector("[data-menu-row-content]").className;
+    content.className = templateContent.className;
     content.setAttribute("data-menu-row-content", "true");
     const icon = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
     icon.setAttribute("aria-hidden", "true");
@@ -555,55 +583,15 @@ function createProjectColors(api, doc) {
     label.textContent = "Project color…";
     content.append(icon, label);
     button.append(content);
-    button.addEventListener("pointermove", event => {
-      if (event.pointerType === "mouse") button.focus();
-    });
-    button.addEventListener("click", event => {
-      event.preventDefault();
-      event.stopPropagation();
-      menu.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-      // Let the native menu restore focus before the modal takes focus.
-      win.queueMicrotask(() => openPicker(row));
+    button.addEventListener("click", () => {
+      // The stock popover handles this button like its other menu items,
+      // including closing the menu and returning focus to its trigger.
+      surface.addEventListener("toggle", event => {
+        if (event.newState === "closed") openProjectColor(header);
+      }, { once: true });
     });
     menu.append(button);
-    // Radix's registered item collection cannot include an externally inserted
-    // item. Join its keyboard loop explicitly, without replacing native actions.
-    const onKey = event => {
-      const native = [...menu.querySelectorAll("[role='menuitem']")]
-        .filter(item => item !== button && item.getAttribute("aria-disabled") !== "true");
-      const active = doc.activeElement;
-      if (active === button && (event.key === "Enter" || event.key === " ")) {
-        event.preventDefault();
-        event.stopPropagation();
-        button.click();
-        return;
-      }
-      let next;
-      if (event.key === "End") next = button;
-      else if (event.key === "ArrowDown" && active === native.at(-1)) next = button;
-      else if (event.key === "ArrowUp" && active === native[0]) next = button;
-      else if (active === button && event.key === "ArrowUp") next = native.at(-1);
-      else if (active === button && (event.key === "ArrowDown" || event.key === "Home")) next = native[0];
-      if (next) {
-        event.preventDefault();
-        event.stopPropagation();
-        next.focus();
-      }
-    };
-    menu.addEventListener("keydown", onKey, true);
-    menus.set(button, () => menu.removeEventListener("keydown", onKey, true));
-  }
-  function rememberProject(event) {
-    const header = event.target.closest(HEADER);
-    if (!header || (event.type !== "contextmenu" && !event.target.closest("button[aria-haspopup='menu']"))) return;
-    pendingMenu = rows.get(header) || null;
-    win.clearTimeout(menuTimer);
-    menuTimer = win.setTimeout(() => { pendingMenu = null; }, 1500);
-    win.queueMicrotask(() => {
-      if (pendingMenu) {
-        for (const menu of doc.querySelectorAll("[role='menu'][data-state='open']")) attachMenu(menu);
-      }
-    });
+    menuItems.set(menu, button);
   }
   const bodyObserver = new win.MutationObserver(records => {
     for (const [root, observer] of sidebars) {
@@ -616,20 +604,15 @@ function createProjectColors(api, doc) {
     for (const record of records) {
       for (const node of record.addedNodes) {
         for (const root of matching(node, SIDEBAR)) attachSidebar(root);
-        if (pendingMenu) {
-          for (const menu of matching(node, "[role='menu'][data-state='open']")) attachMenu(menu);
-        }
       }
     }
-    for (const [button, cleanup] of menus) {
-      if (!button.isConnected) { cleanup(); menus.delete(button); }
+    for (const [menu, button] of menuItems) {
+      if (!button.isConnected) menuItems.delete(menu);
     }
   });
   bodyObserver.observe(doc.body, { subtree: true, childList: true });
   for (const root of doc.querySelectorAll(SIDEBAR)) attachSidebar(root);
-  doc.addEventListener("contextmenu", rememberProject, true);
-  doc.addEventListener("click", rememberProject, true);
-  doc.addEventListener("pointerdown", rememberProject, true);
+  doc.addEventListener("codexdc:open-project-color", onProjectColor);
 
   function renderSettings() {
     for (const root of settingsRoots) {
@@ -694,16 +677,13 @@ function createProjectColors(api, doc) {
       bodyObserver.disconnect();
       for (const observer of sidebars.values()) observer.disconnect();
       if (frame !== null) win.cancelAnimationFrame(frame);
-      win.clearTimeout(menuTimer);
-      pendingMenu = null;
-      doc.removeEventListener("contextmenu", rememberProject, true);
-      doc.removeEventListener("click", rememberProject, true);
-      doc.removeEventListener("pointerdown", rememberProject, true);
+      doc.removeEventListener("codexdc:open-project-color", onProjectColor);
       win.removeEventListener("storage", syncStorage);
       doc.removeEventListener("codexdc:project-colors-bridge", repaint);
       unregister.unregister();
       dialog?.remove();
-      for (const [button, cleanup] of menus) { cleanup(); button.remove(); }
+      for (const button of menuItems.values()) button.remove();
+      menuItems.clear();
       for (const row of rows.values()) clear(row);
       for (const node of conversations.keys()) clearElement(node);
       style.remove();

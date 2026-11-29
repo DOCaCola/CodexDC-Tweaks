@@ -17,8 +17,50 @@ async function installPageBridge(enabled, loadModule = url => import(url)) {
   delete globalThis[key];
   if (!enabled) return;
   const roots = new Map();
+  const projectActions = new Map();
   let active = true;
   let components;
+
+  const projectRow = "[data-app-action-sidebar-project-row][data-app-action-sidebar-project-id]";
+  function prepareProjectMenu(event) {
+    if (event.type === "keydown" && event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+    const header = event.target instanceof Element && event.target.closest(projectRow);
+    if (!header || event.target.closest("[data-native-menu-surface]")) return;
+    const id = header.getAttribute("data-app-action-sidebar-project-id");
+    const fiberKey = Object.getOwnPropertyNames(header).find(name => name.startsWith("__reactFiber$"));
+    for (let fiber = header[fiberKey]; fiber; fiber = fiber.return) {
+      const props = fiber.memoizedProps;
+      const actions = props?.projectId === id && props.actions?.props?.actionsRef?.current;
+      if (typeof actions?.getContextMenuItems !== "function") continue;
+      const previous = projectActions.get(header);
+      if (previous?.wrapped === actions.getContextMenuItems) return;
+      previous?.restore();
+      const original = actions.getContextMenuItems;
+      // Codex's context menu reads this imperative handle when it opens.
+      // Register a descriptor before it builds the operating system menu.
+      function getContextMenuItems(...args) {
+        const items = Reflect.apply(original, this, args);
+        return [...items, {
+          id: "codexdc-project-color",
+          message: { id: "codexdc.projectColors.menu", defaultMessage: "Project color…" },
+          selectAfterClose: true,
+          onSelect() {
+            if (active && header.isConnected && header.getAttribute("data-app-action-sidebar-project-id") === id) {
+              header.dispatchEvent(new Event("codexdc:open-project-color", { bubbles: true }));
+            }
+          },
+        }];
+      }
+      actions.getContextMenuItems = getContextMenuItems;
+      projectActions.set(header, {
+        wrapped: getContextMenuItems,
+        restore() {
+          if (actions.getContextMenuItems === getContextMenuItems) actions.getContextMenuItems = original;
+        },
+      });
+      return;
+    }
+  }
 
   // Answers [projectKind | null, projectId] or null. Activity rows carry their
   // full project group; other rows report the sidebar's resolved home project.
@@ -162,6 +204,9 @@ async function installPageBridge(enabled, loadModule = url => import(url)) {
     for (const [node, root] of roots) {
       if (!node.isConnected) { root.unmount(); roots.delete(node); }
     }
+    for (const [header, entry] of projectActions) {
+      if (!header.isConnected) { entry.restore(); projectActions.delete(header); }
+    }
   });
   observer.observe(document.body, { childList: true, subtree: true });
   const onRequest = async event => {
@@ -192,6 +237,8 @@ async function installPageBridge(enabled, loadModule = url => import(url)) {
   document.addEventListener("codexdc:project-color-picker", onRequest);
   document.addEventListener("codexdc:project-color-select", onRequest);
   document.addEventListener("codexdc:project-color-thread", onThread, true);
+  document.addEventListener("contextmenu", prepareProjectMenu, true);
+  document.addEventListener("keydown", prepareProjectMenu, true);
   globalThis[key] = {
     stop() {
       active = false;
@@ -199,6 +246,10 @@ async function installPageBridge(enabled, loadModule = url => import(url)) {
       document.removeEventListener("codexdc:project-color-picker", onRequest);
       document.removeEventListener("codexdc:project-color-select", onRequest);
       document.removeEventListener("codexdc:project-color-thread", onThread, true);
+      document.removeEventListener("contextmenu", prepareProjectMenu, true);
+      document.removeEventListener("keydown", prepareProjectMenu, true);
+      for (const entry of projectActions.values()) entry.restore();
+      projectActions.clear();
       for (const root of roots.values()) root.unmount();
       roots.clear();
     },
