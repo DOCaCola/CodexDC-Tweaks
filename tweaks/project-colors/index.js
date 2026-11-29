@@ -188,30 +188,33 @@ function createProjectColors(api, doc) {
     }
     return projects;
   }
+  function projectGroup(header) {
+    return header.isConnected && header.matches(HEADER) && header.closest(SIDEBAR) && header.closest(GROUP);
+  }
+  function readProjectRow(header) {
+    const group = projectGroup(header);
+    if (!group) return null;
+    const key = JSON.stringify([
+      group.getAttribute("data-sidebar-project-kind"),
+      header.getAttribute("data-app-action-sidebar-project-id"),
+    ]);
+    return { header, group, key, label: header.getAttribute("data-app-action-sidebar-project-label") || header.textContent.trim() };
+  }
   function flush() {
     frame = null;
     let projectsChanged = dirty.size > 0;
     for (const [header, row] of rows) {
-      if (!header.isConnected || !header.matches(HEADER) || !header.closest(SIDEBAR) || !header.closest(GROUP)) {
+      if (!projectGroup(header)) {
         clear(row);
         rows.delete(header);
         projectsChanged = true;
       }
     }
     for (const header of dirty) {
-      if (!header.isConnected || !header.matches(HEADER) || !header.closest(SIDEBAR)) continue;
-      const group = header.closest(GROUP);
-      if (!group) continue; // Header can mount before its containing project.
-      const key = JSON.stringify([
-        group.getAttribute("data-sidebar-project-kind"),
-        header.getAttribute("data-app-action-sidebar-project-id"),
-      ]);
+      const row = readProjectRow(header);
+      if (!row) continue; // Header can mount before its containing project.
       const previous = rows.get(header);
-      if (previous && previous.group !== group) clear(previous);
-      const row = {
-        header, group, key,
-        label: header.getAttribute("data-app-action-sidebar-project-label") || header.textContent.trim(),
-      };
+      if (previous && previous.group !== row.group) clear(previous);
       rows.set(header, row);
       paint(row);
     }
@@ -542,8 +545,8 @@ function createProjectColors(api, doc) {
     current.showModal();
   }
   function openProjectColor(header) {
-    const row = rows.get(header);
-    if (row && header.isConnected) openPicker(row);
+    const row = readProjectRow(header);
+    if (row) openPicker(row);
   }
   const onProjectColor = event => openProjectColor(event.target);
 
@@ -612,6 +615,12 @@ function createProjectColors(api, doc) {
   });
   bodyObserver.observe(doc.body, { subtree: true, childList: true });
   for (const root of doc.querySelectorAll(SIDEBAR)) attachSidebar(root);
+  if (frame !== null) {
+    // Paint an already-mounted sidebar immediately on a Store hot reload.
+    // Background windows may not receive another animation frame until shown.
+    win.cancelAnimationFrame(frame);
+    flush();
+  }
   doc.addEventListener("codexdc:open-project-color", onProjectColor);
 
   function renderSettings() {

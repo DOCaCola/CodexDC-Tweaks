@@ -25,7 +25,7 @@ function project(doc: Document, id: string, name = "Same name", kind = "local") 
   return { group, header };
 }
 
-function setup(stored: Record<string, unknown> = {}) {
+function setup(stored: Record<string, unknown> = {}, runAnimationFrames = true) {
   const dom = new JSDOM("<!doctype html><html><head></head><body><aside data-app-action-sidebar-scroll></aside></body></html>", { pretendToBeVisual: true });
   const { document: doc } = dom.window;
   // jsdom has no native Popover implementation; test lifecycle separately from
@@ -45,7 +45,7 @@ function setup(stored: Record<string, unknown> = {}) {
   let unregistered = false;
   let scheduled = 0;
   const raf = dom.window.requestAnimationFrame.bind(dom.window);
-  dom.window.requestAnimationFrame = callback => { scheduled++; return raf(callback); };
+  dom.window.requestAnimationFrame = callback => { scheduled++; return runAnimationFrames ? raf(callback) : scheduled; };
   // Emulate the main-world page bridge, which answers from live React state.
   let bridge = true;
   doc.addEventListener("codexdc:project-color-thread", event => {
@@ -486,6 +486,20 @@ test("project menu dropdown previews custom drafts in a popup and Cancel preserv
     h.selectColor(reopened, "red");
     ([...reopened.querySelectorAll("button")].find(button => button.textContent === "Cancel")!).click();
     assert.equal((h.stored.projectColors as any)[key("/work/one")], "#7654ab");
+  } finally { h.cleanup(); }
+});
+
+test("the color command resolves new rows and saved colors before an animation frame", () => {
+  const h = setup({ projectColors: { [key("/work/one")]: "pink", [key("/work/new")]: "green" } }, false);
+  try {
+    h.dom.window.HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+    assert.equal(h.first.group.getAttribute(colorAttr), "pink");
+    const next = project(h.doc, "/work/new", "New project");
+    h.sidebar.append(next.group);
+    next.header.dispatchEvent(new h.dom.window.Event("codexdc:open-project-color", { bubbles: true }));
+    const dialog = h.doc.querySelector("dialog")!;
+    assert.equal(dialog.querySelector("#codexdc-project-color-description")!.textContent, "New project");
+    assert.equal(dialog.querySelector("[data-codexdc-color-select]")!.getAttribute("data-codexdc-color-value"), "green");
   } finally { h.cleanup(); }
 });
 
