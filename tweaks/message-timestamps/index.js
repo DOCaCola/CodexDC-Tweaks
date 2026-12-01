@@ -1,11 +1,14 @@
 "use strict";
 
 const STYLE_ID = "codexpp-message-timestamps-style";
-const USER_BUBBLE_SELECTOR = "[data-user-message-bubble]";
-const NATIVE_TIMESTAMP_CANDIDATE_SELECTOR = "span.text-xs.text-tertiary";
-const USER_TIMESTAMP_SELECTOR = "[data-codexpp-message-timestamp='user']";
-const NATIVE_USER_TIMESTAMP_ATTR = "data-codexpp-native-user-message-sent-time";
-const ASSISTANT_TIMESTAMP_SELECTOR = "[data-assistant-message-sent-time]";
+// Codex renders prompt and response timestamps with the same component inside
+// a turn action row. Prompts hide the whole action bar through
+// --actions-opacity; responses wrap the timestamp in an opacity-0 span.
+const ACTION_CONTROLS_SELECTOR = ".turn-action-controls";
+const TIMESTAMP_CANDIDATE_SELECTOR = `${ACTION_CONTROLS_SELECTOR} span.text-xs.text-tertiary[title]`;
+const USER_MESSAGE_SELECTOR = '[class~="group/user-message"]';
+const ACTIONS_OPACITY_SELECTOR = '[class~="opacity-(--actions-opacity)"]';
+const TIMESTAMP_PATH_ATTR = "data-codexpp-message-timestamp-path";
 const STORAGE_KEYS = Object.freeze({
   user: "alwaysShowUserMessages",
   assistant: "alwaysShowAssistantMessages",
@@ -21,8 +24,7 @@ let domReadyHandler = null;
 let settingsHandle = null;
 let reactApi = null;
 let preferences = { ...DEFAULT_PREFERENCES };
-let timestampMatchCache = new WeakMap();
-let markedTimestampElements = new Set();
+let markedTimestampPaths = new Map();
 
 function normalizePreferences(value) {
   return {
@@ -38,190 +40,52 @@ function readPreferences(storage) {
   });
 }
 
-function normalizeTimestampText(value) {
-  const text = String(value ?? "").trim().replace(/\s+/g, " ");
-  return text || null;
-}
-
 function normalizeSentAtMs(value) {
   const number = Number(value);
   return Number.isFinite(number) && number > 0 ? number : null;
 }
 
-function sentAtMsFromProps(props) {
-  if (!props || typeof props !== "object") {
-    return null;
-  }
-
-  return normalizeSentAtMs(props.sentAtMs)
-    ?? normalizeSentAtMs(props.children?.props?.sentAtMs);
+// The timestamp span is the host element rendered directly by Codex's
+// timestamp component, so its owner fiber carries the sentAtMs prop.
+function readTimestampSentAtMs(fiber) {
+  return normalizeSentAtMs(fiber?.return?.memoizedProps?.sentAtMs);
 }
 
-function readSentAtMs(fiber) {
-  const pending = [fiber];
-  const visited = new Set();
-
-  for (let index = 0; index < pending.length && visited.size < 48; index += 1) {
-    const current = pending[index];
-    if (!current || typeof current !== "object" || visited.has(current)) {
+function collectTimestampPaths(root, getFiber) {
+  const paths = new Map();
+  for (const source of root.querySelectorAll(TIMESTAMP_CANDIDATE_SELECTOR)) {
+    if (readTimestampSentAtMs(getFiber(source)) == null) {
       continue;
     }
 
-    visited.add(current);
-    const sentAtMs = sentAtMsFromProps(current.memoizedProps);
-    if (sentAtMs != null) {
-      return sentAtMs;
-    }
-
-    pending.push(current.return, current.alternate);
-  }
-  return null;
-}
-
-function findDirectChildContaining(root, descendant) {
-  let current = descendant;
-  while (current?.parentElement && current.parentElement !== root) {
-    current = current.parentElement;
-  }
-  return current?.parentElement === root ? current : null;
-}
-
-function collectBranchElements(root, descendant) {
-  const elements = [];
-  let current = descendant;
-  while (current && current !== root) {
-    elements.push(current);
-    current = current.parentElement;
-  }
-  return current === root ? elements : [];
-}
-
-function findUserTimestampSource(bubble, getFiber) {
-  if (typeof getFiber !== "function") {
-    return null;
-  }
-
-  const seenCandidates = new Set();
-  let current = bubble?.parentElement ?? null;
-  for (let depth = 0; current && depth < 8; depth += 1, current = current.parentElement) {
-    const contentBranch = findDirectChildContaining(current, bubble);
-    if (!contentBranch) {
-      continue;
-    }
-
-    const candidates = current.querySelectorAll?.(NATIVE_TIMESTAMP_CANDIDATE_SELECTOR) ?? [];
-    for (const candidate of candidates) {
-      if (seenCandidates.has(candidate)) {
-        continue;
+    const kind = source.closest(USER_MESSAGE_SELECTOR) ? "user" : "assistant";
+    const controls = source.closest(ACTION_CONTROLS_SELECTOR);
+    for (let element = source; element; element = element.parentElement) {
+      paths.set(element, kind);
+      if (element === controls) {
+        break;
       }
-      seenCandidates.add(candidate);
-      if (!normalizeTimestampText(candidate.textContent) || bubble.contains?.(candidate)) {
-        continue;
-      }
-
-      let sentAtMs = null;
-      try {
-        sentAtMs = readSentAtMs(getFiber(candidate));
-      } catch {
-        continue;
-      }
-      if (sentAtMs == null) {
-        continue;
-      }
-
-      const actionBranch = findDirectChildContaining(current, candidate);
-      const revealElements = collectBranchElements(current, candidate);
-      if (
-        !actionBranch
-        || contentBranch === actionBranch
-        || revealElements.length === 0
-      ) {
-        continue;
-      }
-
-      return {
-        root: current,
-        source: candidate,
-        actionBranch,
-        revealElements,
-        sentAtMs,
-      };
     }
   }
-
-  return null;
+  return paths;
 }
 
-function isTimestampMatchValid(bubble, match) {
-  return Boolean(
-    match?.source?.isConnected
-      && match.root?.contains?.(bubble)
-      && match.root.contains(match.source),
-  );
-}
-
-function resolveUserTimestampMatch(bubble) {
-  const cached = timestampMatchCache.get(bubble);
-  if (isTimestampMatchValid(bubble, cached)) {
-    return cached;
-  }
-
-  const match = findUserTimestampSource(
-    bubble,
-    (element) => reactApi?.getFiber(element) ?? null,
-  );
-  if (match) {
-    timestampMatchCache.set(bubble, match);
-  } else {
-    timestampMatchCache.delete(bubble);
-  }
-  return match;
-}
-
-function applyTimestampMarkers(nextElements) {
-  for (const element of markedTimestampElements) {
-    if (!nextElements.has(element)) {
-      element.removeAttribute(NATIVE_USER_TIMESTAMP_ATTR);
+function applyTimestampPaths(nextPaths) {
+  for (const element of markedTimestampPaths.keys()) {
+    if (!nextPaths.has(element)) {
+      element.removeAttribute(TIMESTAMP_PATH_ATTR);
     }
   }
-  for (const element of nextElements) {
-    if (!markedTimestampElements.has(element)) {
-      element.setAttribute(NATIVE_USER_TIMESTAMP_ATTR, "");
+  for (const [element, kind] of nextPaths) {
+    if (markedTimestampPaths.get(element) !== kind) {
+      element.setAttribute(TIMESTAMP_PATH_ATTR, kind);
     }
   }
-  markedTimestampElements = nextElements;
-}
-
-function clearUserTimestamps() {
-  document.querySelectorAll(USER_TIMESTAMP_SELECTOR).forEach((element) => element.remove());
-  for (const element of markedTimestampElements) {
-    element.removeAttribute(NATIVE_USER_TIMESTAMP_ATTR);
-  }
-  document.querySelectorAll(`[${NATIVE_USER_TIMESTAMP_ATTR}]`).forEach((element) => {
-    element.removeAttribute(NATIVE_USER_TIMESTAMP_ATTR);
-  });
-  markedTimestampElements = new Set();
-  timestampMatchCache = new WeakMap();
+  markedTimestampPaths = nextPaths;
 }
 
 function refresh() {
-  if (!document.body) {
-    return;
-  }
-
-  if (!preferences.user || !reactApi) {
-    applyTimestampMarkers(new Set());
-    return;
-  }
-
-  const nextElements = new Set();
-  for (const bubble of document.querySelectorAll(USER_BUBBLE_SELECTOR)) {
-    const match = resolveUserTimestampMatch(bubble);
-    for (const element of match?.revealElements ?? []) {
-      nextElements.add(element);
-    }
-  }
-  applyTimestampMarkers(nextElements);
+  applyTimestampPaths(collectTimestampPaths(document, (element) => reactApi.getFiber(element)));
 }
 
 function scheduleRefresh() {
@@ -235,23 +99,25 @@ function scheduleRefresh() {
   }, 50);
 }
 
-function buildStyleText(currentPreferences) {
-  const assistantRule = currentPreferences.assistant
-    ? `
-    ${ASSISTANT_TIMESTAMP_SELECTOR} {
+// Every element from the timestamp up to its action row is revealed. When the
+// row is a prompt action bar, its other controls keep following the bar's own
+// --actions-opacity, so only the timestamp stays visible without hovering.
+function buildKindRules(kind) {
+  const path = `[${TIMESTAMP_PATH_ATTR}="${kind}"]`;
+  return `
+    ${path} {
       opacity: 1 !important;
     }
-`
-    : "";
-  const userRule = currentPreferences.user
-    ? `
-    [${NATIVE_USER_TIMESTAMP_ATTR}] {
-      opacity: 1 !important;
+    ${ACTIONS_OPACITY_SELECTOR}${path} > :not([${TIMESTAMP_PATH_ATTR}]) {
+      opacity: var(--actions-opacity);
     }
-`
-    : "";
+`;
+}
 
-  return `${assistantRule}${userRule}`;
+function buildStyleText(currentPreferences) {
+  const userRules = currentPreferences.user ? buildKindRules("user") : "";
+  const assistantRules = currentPreferences.assistant ? buildKindRules("assistant") : "";
+  return `${userRules}${assistantRules}`;
 }
 
 function installStyle() {
@@ -267,11 +133,6 @@ function installStyle() {
 function applyPreferences(nextPreferences) {
   preferences = normalizePreferences(nextPreferences);
   installStyle();
-  if (!preferences.user) {
-    clearUserTimestamps();
-    return;
-  }
-  refresh();
 }
 
 function renderSettings(root, api) {
@@ -352,7 +213,7 @@ function renderSettings(root, api) {
 }
 
 function start(api) {
-  reactApi = api.react ?? null;
+  reactApi = api.react;
   preferences = readPreferences(api.storage);
   settingsHandle = api.settings?.register({
     id: "visibility",
@@ -403,7 +264,7 @@ function stop() {
   }
 
   document.getElementById(STYLE_ID)?.remove();
-  clearUserTimestamps();
+  applyTimestampPaths(new Map());
   preferences = { ...DEFAULT_PREFERENCES };
 }
 
@@ -411,16 +272,10 @@ module.exports = {
   start,
   stop,
   __test: {
-    normalizePreferences,
     readPreferences,
-    normalizeTimestampText,
     normalizeSentAtMs,
-    readSentAtMs,
-    findDirectChildContaining,
-    collectBranchElements,
-    isTimestampMatchValid,
-    applyTimestampMarkers,
-    findUserTimestampSource,
+    readTimestampSentAtMs,
+    collectTimestampPaths,
     buildStyleText,
   },
 };
