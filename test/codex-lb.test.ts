@@ -241,7 +241,7 @@ test("each feature gate is discovered from the renderer chunks and kept for the 
   const assets = join(root, "webview", "assets");
   const settings = "let h=e.enabled,f=(0,G.Zj)(\"4290031608\"),m=Y.appServices.cumberbatch,b=(0,g.Ul)(Z.o8);";
   const composer = "h=(0,o.un)(c.u,({get:e})=>e(m.JW,\"4290031608\")&&(0,u.CN)(e,(0,l.W)().enabled)&&null!=s.appServices.cumberbatch),f=1;";
-  const background = "async function zN(e,t,n,a){let s=H.appServices?.cumberbatch;if(!(null==s||(0,i.ZJQ)(n.hostId))&&a()&&(0,ej.ie)(e,\"4290031608\"))try{}finally{}}";
+  const background = "async function zN(e,t,n,a){let s=H.appServices?.cumberbatch;if(!(null==s||null!=n.automationKind||(0,i.ZJQ)(n.hostId))&&a()&&(0,ej.ie)(e,\"4290031608\"))try{}finally{}}";
   const write = (files: Record<string, string>) => {
     rmSync(assets, { recursive: true, force: true });
     mkdirSync(join(assets, "async"), { recursive: true });

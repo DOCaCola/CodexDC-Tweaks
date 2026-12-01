@@ -33,8 +33,8 @@ const FEATURES = [
         /[$\w]+=\(0,[$\w]+\.[$\w]+\)\("(?<gate>\d+)"\),[$\w]+=[$\w]+\.appServices\.cumberbatch,/g,
         // Predictions in the composer.
         /[$\w]+\([$\w]+\.[$\w]+,"(?<gate>\d+)"\)&&\(0,[$\w]+\.[$\w]+\)\([$\w]+,\(0,[$\w]+\.[$\w]+\)\(\)\.enabled\)&&null!=[$\w]+\.appServices\.cumberbatch\)/g,
-        // Background predictions after each turn.
-        /let ([$\w]+)=[$\w]+\.appServices\?\.cumberbatch;if\(!\(null==\1\|\|\(0,[$\w]+\.[$\w]+\)\([$\w]+\.hostId\)\)&&[$\w]+\(\)&&\(0,[$\w]+\.[$\w]+\)\([$\w]+,"(?<gate>\d+)"\)\)try\{/g,
+        // Background predictions after each non-automation turn.
+        /let ([$\w]+)=[$\w]+\.appServices\?\.cumberbatch;if\(!\(null==\1\|\|null!=[$\w]+\.automationKind\|\|\(0,[$\w]+\.[$\w]+\)\([$\w]+\.hostId\)\)&&[$\w]+\(\)&&\(0,[$\w]+\.[$\w]+\)\([$\w]+,"(?<gate>\d+)"\)\)try\{/g,
       ],
     },
     patches: [
