@@ -1,14 +1,32 @@
 "use strict";
 
 const STYLE_ID = "codexpp-message-timestamps-style";
-// Codex renders prompt and response timestamps with the same component inside
-// a turn action row. Prompts hide the whole action bar through
-// --actions-opacity; responses wrap the timestamp in an opacity-0 span.
+// Codex renders message timestamps with one component: a
+// span.text-xs.text-tertiary whose title holds the full date. It only renders
+// inside an action row or a timestamp header. Prompts hide their action bar
+// through --actions-opacity and responses wrap the timestamp in an opacity-0
+// span. Messages without an action row, such as progress updates, responses
+// without actions and compact prompts, render no timestamp at all although
+// their message item carries sentAtMs.
 const ACTION_CONTROLS_SELECTOR = ".turn-action-controls";
-const TIMESTAMP_CANDIDATE_SELECTOR = `${ACTION_CONTROLS_SELECTOR} span.text-xs.text-tertiary[title]`;
+const TIMESTAMP_SELECTOR = "span.text-xs.text-tertiary[title]";
+const ACTION_TIMESTAMP_SELECTOR = `${ACTION_CONTROLS_SELECTOR} ${TIMESTAMP_SELECTOR}`;
 const USER_MESSAGE_SELECTOR = '[class~="group/user-message"]';
+// Every assistant message renders a screen-reader role heading as the first
+// child of its message container.
+const ASSISTANT_HEADING_SELECTOR = 'h4[data-conversation-role="assistant"]';
 const ACTIONS_OPACITY_SELECTOR = '[class~="opacity-(--actions-opacity)"]';
 const TIMESTAMP_PATH_ATTR = "data-codexpp-message-timestamp-path";
+const ADDED_TIMESTAMP_ATTR = "data-codexpp-message-timestamp";
+// Spacing mirrors Codex's own prompt action bar and response action row.
+const ADDED_TIMESTAMP_CLASSES = Object.freeze({
+  user: "mx-1 flex min-h-5 items-center select-none",
+  assistant: "mt-1.5 flex min-h-5 items-center select-none",
+});
+const ADDED_TIME_CLASSES = Object.freeze({
+  user: "text-xs text-tertiary",
+  assistant: "ms-1.5 text-xs text-tertiary",
+});
 const STORAGE_KEYS = Object.freeze({
   user: "alwaysShowUserMessages",
   assistant: "alwaysShowAssistantMessages",
@@ -25,6 +43,10 @@ let settingsHandle = null;
 let reactApi = null;
 let preferences = { ...DEFAULT_PREFERENCES };
 let markedTimestampPaths = new Map();
+let addedTimestamps = new Map();
+// Reading props crosses into the page's main world, so results are kept per
+// element until a DOM change inside that element invalidates them.
+let sentAtMsCache = new WeakMap();
 
 function normalizePreferences(value) {
   return {
@@ -45,16 +67,58 @@ function normalizeSentAtMs(value) {
   return Number.isFinite(number) && number > 0 ? number : null;
 }
 
+// Props of the nearest component above a fiber, skipping host elements.
+function ownerProps(fiber) {
+  for (let owner = fiber?.return; owner; owner = owner.return) {
+    if (typeof owner.type !== "string") {
+      return owner.memoizedProps;
+    }
+  }
+  return null;
+}
+
 // The timestamp span is the host element rendered directly by Codex's
 // timestamp component, so its owner fiber carries the sentAtMs prop.
 function readTimestampSentAtMs(fiber) {
   return normalizeSentAtMs(fiber?.return?.memoizedProps?.sentAtMs);
 }
 
-function collectTimestampPaths(root, getFiber) {
+// The prompt component renders the group/user-message element itself. It
+// receives sentAtMs as null when Codex shows the time in a header instead.
+function readUserMessageSentAtMs(fiber) {
+  return normalizeSentAtMs(ownerProps(fiber)?.sentAtMs);
+}
+
+// The role heading belongs to a small heading component, which the assistant
+// message component renders with its conversation item.
+function readAssistantMessageSentAtMs(headingFiber) {
+  const item = ownerProps(headingFiber?.return)?.item;
+  return item?.type === "assistant-message" ? normalizeSentAtMs(item.sentAtMs) : null;
+}
+
+function readCachedSentAtMs(cacheElement, fiberElement, readFromFiber) {
+  if (!sentAtMsCache.has(cacheElement)) {
+    sentAtMsCache.set(cacheElement, readFromFiber(reactApi.getFiber(fiberElement)));
+  }
+  return sentAtMsCache.get(cacheElement);
+}
+
+function invalidateSentAtMs(records) {
+  for (const record of records) {
+    for (let element = record.target; element; element = element.parentElement) {
+      sentAtMsCache.delete(element);
+    }
+  }
+}
+
+function isCodexTimestamp(element, readSentAtMs) {
+  return readSentAtMs(element, element, readTimestampSentAtMs) != null;
+}
+
+function collectTimestampPaths(root, readSentAtMs) {
   const paths = new Map();
-  for (const source of root.querySelectorAll(TIMESTAMP_CANDIDATE_SELECTOR)) {
-    if (readTimestampSentAtMs(getFiber(source)) == null) {
+  for (const source of root.querySelectorAll(ACTION_TIMESTAMP_SELECTOR)) {
+    if (!isCodexTimestamp(source, readSentAtMs)) {
       continue;
     }
 
@@ -68,6 +132,96 @@ function collectTimestampPaths(root, getFiber) {
     }
   }
   return paths;
+}
+
+function hasCodexTimestamp(container, readSentAtMs) {
+  for (const timestamp of container.querySelectorAll(TIMESTAMP_SELECTOR)) {
+    if (!timestamp.closest(`[${ADDED_TIMESTAMP_ATTR}]`) && isCodexTimestamp(timestamp, readSentAtMs)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Messages of enabled kinds that carry sentAtMs but render no Codex timestamp.
+function collectMissingTimestamps(root, readSentAtMs, currentPreferences) {
+  const messages = [];
+  if (currentPreferences.user) {
+    for (const container of root.querySelectorAll(USER_MESSAGE_SELECTOR)) {
+      messages.push({ container, kind: "user", sentAtMs: readSentAtMs(container, container, readUserMessageSentAtMs) });
+    }
+  }
+  if (currentPreferences.assistant) {
+    for (const heading of root.querySelectorAll(ASSISTANT_HEADING_SELECTOR)) {
+      const container = heading.parentElement;
+      messages.push({ container, kind: "assistant", sentAtMs: readSentAtMs(container, heading, readAssistantMessageSentAtMs) });
+    }
+  }
+
+  const missing = new Map();
+  for (const { container, kind, sentAtMs } of messages) {
+    if (sentAtMs != null && !hasCodexTimestamp(container, readSentAtMs)) {
+      missing.set(container, { kind, sentAtMs });
+    }
+  }
+  return missing;
+}
+
+// Same-day, weekday and date variants match Codex's timestamp component.
+function formatTimestamp(sentAtMs, now, locale) {
+  const date = new Date(sentAtMs);
+  const time = { hour: "numeric", minute: "2-digit" };
+  const days = (Date.UTC(date.getFullYear(), date.getMonth(), date.getDate())
+    - Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000;
+  let options = { ...time, month: "short", day: "numeric" };
+  if (days === 0) {
+    options = time;
+  } else if (days < 0 && days > -7) {
+    options = { ...time, weekday: "long" };
+  }
+  return {
+    text: new Intl.DateTimeFormat(locale, options).format(date),
+    title: new Intl.DateTimeFormat(locale, { dateStyle: "full", timeStyle: "long" }).format(date),
+  };
+}
+
+function createAddedTimestamp(kind) {
+  const element = document.createElement("div");
+  element.setAttribute(ADDED_TIMESTAMP_ATTR, kind);
+  element.className = ADDED_TIMESTAMP_CLASSES[kind];
+  const time = document.createElement("span");
+  time.className = ADDED_TIME_CLASSES[kind];
+  element.appendChild(time);
+  return element;
+}
+
+function applyAddedTimestamps(nextMessages) {
+  for (const [container, element] of addedTimestamps) {
+    if (!nextMessages.has(container)) {
+      element.remove();
+    }
+  }
+
+  const now = new Date();
+  // Codex sets the document language to its interface locale.
+  const locale = document.documentElement.lang || undefined;
+  const nextAdded = new Map();
+  for (const [container, { kind, sentAtMs }] of nextMessages) {
+    const element = addedTimestamps.get(container) ?? createAddedTimestamp(kind);
+    if (element.parentElement !== container) {
+      container.appendChild(element);
+    }
+    const time = element.firstElementChild;
+    const { text, title } = formatTimestamp(sentAtMs, now, locale);
+    if (time.textContent !== text) {
+      time.textContent = text;
+    }
+    if (time.title !== title) {
+      time.title = title;
+    }
+    nextAdded.set(container, element);
+  }
+  addedTimestamps = nextAdded;
 }
 
 function applyTimestampPaths(nextPaths) {
@@ -85,7 +239,8 @@ function applyTimestampPaths(nextPaths) {
 }
 
 function refresh() {
-  applyTimestampPaths(collectTimestampPaths(document, (element) => reactApi.getFiber(element)));
+  applyTimestampPaths(collectTimestampPaths(document, readCachedSentAtMs));
+  applyAddedTimestamps(collectMissingTimestamps(document, readCachedSentAtMs, preferences));
 }
 
 function scheduleRefresh() {
@@ -133,6 +288,7 @@ function installStyle() {
 function applyPreferences(nextPreferences) {
   preferences = normalizePreferences(nextPreferences);
   installStyle();
+  refresh();
 }
 
 function renderSettings(root, api) {
@@ -148,7 +304,7 @@ function renderSettings(root, api) {
   title.textContent = "Always show timestamps";
   const description = document.createElement("div");
   description.className = "text-sm text-token-text-secondary";
-  description.textContent = "Disabled message types keep Codex's default hover-only timestamp.";
+  description.textContent = "Disabled message types keep Codex's default timestamp behavior.";
   heading.append(title, description);
   layout.appendChild(heading);
 
@@ -157,12 +313,12 @@ function renderSettings(root, api) {
     {
       key: "user",
       label: "Sent messages",
-      description: "Show the send time below your prompts.",
+      description: "Show the send time below every prompt.",
     },
     {
       key: "assistant",
       label: "Agent responses",
-      description: "Show the start time below final assistant output.",
+      description: "Show the time below every assistant message, including progress updates.",
     },
   ];
 
@@ -230,7 +386,10 @@ function start(api) {
     }
 
     installStyle();
-    observer = new MutationObserver(scheduleRefresh);
+    observer = new MutationObserver((records) => {
+      invalidateSentAtMs(records);
+      scheduleRefresh();
+    });
     observer.observe(document.body, {
       childList: true,
       subtree: true,
@@ -265,6 +424,8 @@ function stop() {
 
   document.getElementById(STYLE_ID)?.remove();
   applyTimestampPaths(new Map());
+  applyAddedTimestamps(new Map());
+  sentAtMsCache = new WeakMap();
   preferences = { ...DEFAULT_PREFERENCES };
 }
 
@@ -275,7 +436,11 @@ module.exports = {
     readPreferences,
     normalizeSentAtMs,
     readTimestampSentAtMs,
+    readUserMessageSentAtMs,
+    readAssistantMessageSentAtMs,
     collectTimestampPaths,
+    collectMissingTimestamps,
+    formatTimestamp,
     buildStyleText,
   },
 };

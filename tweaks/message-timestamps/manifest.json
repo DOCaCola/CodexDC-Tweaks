@@ -1,8 +1,8 @@
 {
   "id": "local.message-timestamps",
   "name": "Message Timestamps",
-  "version": "0.2.0",
-  "description": "Keeps timestamps visible on selected sent prompts and final assistant messages.",
+  "version": "0.3.0",
+  "description": "Keeps timestamps visible on every sent prompt and assistant message that has a send time, including progress updates and compact prompts.",
   "iconUrl": "./icon.png",
   "scope": "renderer",
   "main": "index.js",
