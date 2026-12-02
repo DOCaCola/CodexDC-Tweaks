@@ -7,7 +7,7 @@ Install and update them from the **Tweak Store** inside CodexDC.
 | --- | --- |
 | codex-lb | Integrate Codex desktop with codex-lb providers and enable the functionality they support |
 | Hide Get Plus Button | Hide the profile upgrade control |
-| Message Timestamps | Display message timestamps |
+| Message Timestamps | Show message send times on hover |
 | Project Colors | Color project folders, titles and Activity conversations, with presets or custom colors |
 | Restart Session Command | Add a command to restart the shared local backend |
 | Shell Display Fixes | Simplify displayed MSYS shell prefixes on Windows |

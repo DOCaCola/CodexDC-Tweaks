@@ -1,70 +1,37 @@
 "use strict";
 
 const STYLE_ID = "codexpp-message-timestamps-style";
-// Codex renders message timestamps with one component: a
-// span.text-xs.text-tertiary whose title holds the full date. It only renders
-// inside an action row or a timestamp header. Prompts hide their action bar
-// through --actions-opacity and responses wrap the timestamp in an opacity-0
-// span. Messages without an action row, such as progress updates, responses
-// without actions and compact prompts, render no timestamp at all although
-// their message item carries sentAtMs.
-const ACTION_CONTROLS_SELECTOR = ".turn-action-controls";
-const TIMESTAMP_SELECTOR = "span.text-xs.text-tertiary[title]";
-const ACTION_TIMESTAMP_SELECTOR = `${ACTION_CONTROLS_SELECTOR} ${TIMESTAMP_SELECTOR}`;
+const TOOLTIP_ID = "codexpp-message-timestamp-tooltip";
+const HOVER_DELAY_MS = 400;
 const USER_MESSAGE_SELECTOR = '[class~="group/user-message"]';
-// Every assistant message renders a screen-reader role heading as the first
-// child of its message container.
+const USER_ROW_SELECTOR = 'div:has(> h4[data-conversation-role="user"])';
 const ASSISTANT_HEADING_SELECTOR = 'h4[data-conversation-role="assistant"]';
-const ACTIONS_OPACITY_SELECTOR = '[class~="opacity-(--actions-opacity)"]';
-const TIMESTAMP_PATH_ATTR = "data-codexpp-message-timestamp-path";
-const ADDED_TIMESTAMP_ATTR = "data-codexpp-message-timestamp";
-// Spacing mirrors Codex's own prompt action bar and response action row.
-const ADDED_TIMESTAMP_CLASSES = Object.freeze({
-  user: "mx-1 flex min-h-5 items-center select-none",
-  assistant: "mt-1.5 flex min-h-5 items-center select-none",
-});
-const ADDED_TIME_CLASSES = Object.freeze({
-  user: "text-xs text-tertiary",
-  assistant: "ms-1.5 text-xs text-tertiary",
-});
+const ASSISTANT_MESSAGE_SELECTOR = `.group:has(> ${ASSISTANT_HEADING_SELECTOR})`;
+const MESSAGE_SELECTOR = `${USER_MESSAGE_SELECTOR}, ${USER_ROW_SELECTOR}, ${ASSISTANT_MESSAGE_SELECTOR}`;
+const CONTROL_SELECTOR = 'a[href], button, input, textarea, select, [role="button"], [contenteditable], [title]';
+// These match Codex's timestamp component in each of its message placements.
+const NATIVE_TIME_SELECTOR = "span.text-xs.text-tertiary[title]";
+const USER_ACTION_TIME_SELECTOR = `.turn-action-controls > ${NATIVE_TIME_SELECTOR}[class~="me-1.5"]`;
+const USER_HEADER_TIME_SELECTOR = `${NATIVE_TIME_SELECTOR}.select-none`;
+const ASSISTANT_ACTION_TIME_WRAPPER = '.turn-action-controls > span[class~="ms-1.5"].opacity-0';
+const ASSISTANT_HEADER_TIME_WRAPPER = "div.mb-3.select-none";
 const STORAGE_KEYS = Object.freeze({
   user: "alwaysShowUserMessages",
   assistant: "alwaysShowAssistantMessages",
 });
-const DEFAULT_PREFERENCES = Object.freeze({
-  user: true,
-  assistant: true,
-});
 
-let observer = null;
-let refreshTimer = null;
-let domReadyHandler = null;
+let hoverTimer = null;
+let hoveredMessage = null;
+let tooltip = null;
 let settingsHandle = null;
 let reactApi = null;
-let preferences = { ...DEFAULT_PREFERENCES };
-let markedTimestampPaths = new Map();
-let addedTimestamps = new Map();
-// Reading props crosses into the page's main world, so results are kept per
-// element until a DOM change inside that element invalidates them.
-let sentAtMsCache = new WeakMap();
-
-function normalizePreferences(value) {
-  return {
-    user: value?.user !== false,
-    assistant: value?.assistant !== false,
-  };
-}
+let preferences;
 
 function readPreferences(storage) {
-  return normalizePreferences({
-    user: storage.get(STORAGE_KEYS.user, DEFAULT_PREFERENCES.user),
-    assistant: storage.get(STORAGE_KEYS.assistant, DEFAULT_PREFERENCES.assistant),
-  });
-}
-
-function normalizeSentAtMs(value) {
-  const number = Number(value);
-  return Number.isFinite(number) && number > 0 ? number : null;
+  return {
+    user: storage.get(STORAGE_KEYS.user, true) !== false,
+    assistant: storage.get(STORAGE_KEYS.assistant, true) !== false,
+  };
 }
 
 // Props of the nearest component above a fiber, skipping host elements.
@@ -77,202 +44,113 @@ function ownerProps(fiber) {
   return null;
 }
 
-// The timestamp span is the host element rendered directly by Codex's
-// timestamp component, so its owner fiber carries the sentAtMs prop.
-function readTimestampSentAtMs(fiber) {
-  return normalizeSentAtMs(fiber?.return?.memoizedProps?.sentAtMs);
-}
-
-// The prompt component renders the group/user-message element itself. It
-// receives sentAtMs as null when Codex shows the time in a header instead.
-function readUserMessageSentAtMs(fiber) {
-  return normalizeSentAtMs(ownerProps(fiber)?.sentAtMs);
-}
-
-// The role heading belongs to a small heading component, which the assistant
-// message component renders with its conversation item.
-function readAssistantMessageSentAtMs(headingFiber) {
-  const item = ownerProps(headingFiber?.return)?.item;
-  return item?.type === "assistant-message" ? normalizeSentAtMs(item.sentAtMs) : null;
-}
-
-function readCachedSentAtMs(cacheElement, fiberElement, readFromFiber) {
-  if (!sentAtMsCache.has(cacheElement)) {
-    sentAtMsCache.set(cacheElement, readFromFiber(reactApi.getFiber(fiberElement)));
+function readTooltipText(message, kind) {
+  const assistant = kind === "assistant";
+  const nativeTime = message.querySelector(assistant
+    ? `:scope > ${ASSISTANT_ACTION_TIME_WRAPPER} > ${NATIVE_TIME_SELECTOR}, :scope > ${ASSISTANT_HEADER_TIME_WRAPPER} > ${NATIVE_TIME_SELECTOR}`
+    : `:scope > ${USER_HEADER_TIME_SELECTOR}, ${USER_ACTION_TIME_SELECTOR}`);
+  if (nativeTime?.title) {
+    return nativeTime.title;
   }
-  return sentAtMsCache.get(cacheElement);
-}
 
-function invalidateSentAtMs(records) {
-  for (const record of records) {
-    for (let element = record.target; element; element = element.parentElement) {
-      sentAtMsCache.delete(element);
+  // Compact prompts and progress updates carry a send time in React props.
+  let sentAtMs;
+  if (assistant) {
+    const heading = message.querySelector(`:scope > ${ASSISTANT_HEADING_SELECTOR}`);
+    const item = ownerProps(reactApi.getFiber(heading)?.return)?.item;
+    if (item?.type === "assistant-message") {
+      sentAtMs = item.sentAtMs;
     }
-  }
-}
-
-function isCodexTimestamp(element, readSentAtMs) {
-  return readSentAtMs(element, element, readTimestampSentAtMs) != null;
-}
-
-function collectTimestampPaths(root, readSentAtMs) {
-  const paths = new Map();
-  for (const source of root.querySelectorAll(ACTION_TIMESTAMP_SELECTOR)) {
-    if (!isCodexTimestamp(source, readSentAtMs)) {
-      continue;
-    }
-
-    const kind = source.closest(USER_MESSAGE_SELECTOR) ? "user" : "assistant";
-    const controls = source.closest(ACTION_CONTROLS_SELECTOR);
-    for (let element = source; element; element = element.parentElement) {
-      paths.set(element, kind);
-      if (element === controls) {
-        break;
-      }
-    }
-  }
-  return paths;
-}
-
-function hasCodexTimestamp(container, readSentAtMs) {
-  for (const timestamp of container.querySelectorAll(TIMESTAMP_SELECTOR)) {
-    if (!timestamp.closest(`[${ADDED_TIMESTAMP_ATTR}]`) && isCodexTimestamp(timestamp, readSentAtMs)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-// Messages of enabled kinds that carry sentAtMs but render no Codex timestamp.
-function collectMissingTimestamps(root, readSentAtMs, currentPreferences) {
-  const messages = [];
-  if (currentPreferences.user) {
-    for (const container of root.querySelectorAll(USER_MESSAGE_SELECTOR)) {
-      messages.push({ container, kind: "user", sentAtMs: readSentAtMs(container, container, readUserMessageSentAtMs) });
-    }
-  }
-  if (currentPreferences.assistant) {
-    for (const heading of root.querySelectorAll(ASSISTANT_HEADING_SELECTOR)) {
-      const container = heading.parentElement;
-      messages.push({ container, kind: "assistant", sentAtMs: readSentAtMs(container, heading, readAssistantMessageSentAtMs) });
+  } else {
+    const prompt = message.matches(USER_MESSAGE_SELECTOR) ? message : message.querySelector(USER_MESSAGE_SELECTOR);
+    if (prompt) {
+      sentAtMs = ownerProps(reactApi.getFiber(prompt))?.sentAtMs;
     }
   }
 
-  const missing = new Map();
-  for (const { container, kind, sentAtMs } of messages) {
-    if (sentAtMs != null && !hasCodexTimestamp(container, readSentAtMs)) {
-      missing.set(container, { kind, sentAtMs });
-    }
+  const date = Number(sentAtMs);
+  if (date > 0 && date <= 8.64e15) {
+    return new Intl.DateTimeFormat(document.documentElement.lang || undefined, {
+      dateStyle: "full",
+      timeStyle: "long",
+    }).format(date);
   }
-  return missing;
+  return null;
 }
 
-// Same-day, weekday and date variants match Codex's timestamp component.
-function formatTimestamp(sentAtMs, now, locale) {
-  const date = new Date(sentAtMs);
-  const time = { hour: "numeric", minute: "2-digit" };
-  const days = (Date.UTC(date.getFullYear(), date.getMonth(), date.getDate())
-    - Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000;
-  let options = { ...time, month: "short", day: "numeric" };
-  if (days === 0) {
-    options = time;
-  } else if (days < 0 && days > -7) {
-    options = { ...time, weekday: "long" };
+function showTooltip(message, text, x, y) {
+  if (!tooltip) {
+    tooltip = document.createElement("div");
+    tooltip.id = TOOLTIP_ID;
+    tooltip.setAttribute("role", "tooltip");
+    tooltip.setAttribute("popover", "manual");
   }
-  return {
-    text: new Intl.DateTimeFormat(locale, options).format(date),
-    title: new Intl.DateTimeFormat(locale, { dateStyle: "full", timeStyle: "long" }).format(date),
-  };
+  tooltip.textContent = text;
+  message.append(tooltip);
+  tooltip.showPopover();
+  const { width, height } = tooltip.getBoundingClientRect();
+  const margin = 8;
+  const offset = 14;
+  tooltip.style.left = `${Math.max(margin, Math.min(x, window.innerWidth - width - margin))}px`;
+  const top = y + offset + height <= window.innerHeight - margin ? y + offset : y - offset - height;
+  tooltip.style.top = `${Math.max(margin, top)}px`;
 }
 
-function createAddedTimestamp(kind) {
-  const element = document.createElement("div");
-  element.setAttribute(ADDED_TIMESTAMP_ATTR, kind);
-  element.className = ADDED_TIMESTAMP_CLASSES[kind];
-  const time = document.createElement("span");
-  time.className = ADDED_TIME_CLASSES[kind];
-  element.appendChild(time);
-  return element;
+function dismissTooltip() {
+  clearTimeout(hoverTimer);
+  hoverTimer = null;
+  hoveredMessage = null;
+  tooltip?.remove();
 }
 
-function applyAddedTimestamps(nextMessages) {
-  for (const [container, element] of addedTimestamps) {
-    if (!nextMessages.has(container)) {
-      element.remove();
-    }
+function onPointerOver(event) {
+  if (event.pointerType === "touch" || event.buttons !== 0 || !(event.target instanceof Element)) {
+    return;
   }
-
-  const now = new Date();
-  // Codex sets the document language to its interface locale.
-  const locale = document.documentElement.lang || undefined;
-  const nextAdded = new Map();
-  for (const [container, { kind, sentAtMs }] of nextMessages) {
-    const element = addedTimestamps.get(container) ?? createAddedTimestamp(kind);
-    if (element.parentElement !== container) {
-      container.appendChild(element);
-    }
-    const time = element.firstElementChild;
-    const { text, title } = formatTimestamp(sentAtMs, now, locale);
-    if (time.textContent !== text) {
-      time.textContent = text;
-    }
-    if (time.title !== title) {
-      time.title = title;
-    }
-    nextAdded.set(container, element);
+  const target = event.target;
+  let message = target.closest(MESSAGE_SELECTOR);
+  if (message?.matches(USER_MESSAGE_SELECTOR) && message.parentElement?.matches(USER_ROW_SELECTOR)) {
+    message = message.parentElement;
   }
-  addedTimestamps = nextAdded;
-}
-
-function applyTimestampPaths(nextPaths) {
-  for (const element of markedTimestampPaths.keys()) {
-    if (!nextPaths.has(element)) {
-      element.removeAttribute(TIMESTAMP_PATH_ATTR);
-    }
+  // Existing native titles and control tooltips take precedence on their own targets.
+  if (!message || target.closest(CONTROL_SELECTOR)) {
+    dismissTooltip();
+    return;
   }
-  for (const [element, kind] of nextPaths) {
-    if (markedTimestampPaths.get(element) !== kind) {
-      element.setAttribute(TIMESTAMP_PATH_ATTR, kind);
-    }
+  if (message === hoveredMessage) {
+    return;
   }
-  markedTimestampPaths = nextPaths;
-}
-
-function refresh() {
-  applyTimestampPaths(collectTimestampPaths(document, readCachedSentAtMs));
-  applyAddedTimestamps(collectMissingTimestamps(document, readCachedSentAtMs, preferences));
-}
-
-function scheduleRefresh() {
-  if (refreshTimer != null) {
+  dismissTooltip();
+  const kind = message.matches(ASSISTANT_MESSAGE_SELECTOR) ? "assistant" : "user";
+  if (!preferences[kind]) {
     return;
   }
 
-  refreshTimer = setTimeout(() => {
-    refreshTimer = null;
-    refresh();
-  }, 50);
+  hoveredMessage = message;
+  const { clientX, clientY } = event;
+  hoverTimer = setTimeout(() => {
+    hoverTimer = null;
+    if (!message.isConnected) {
+      dismissTooltip();
+      return;
+    }
+    const text = readTooltipText(message, kind);
+    if (text) {
+      showTooltip(message, text, clientX, clientY);
+    }
+  }, HOVER_DELAY_MS);
 }
 
-// Every element from the timestamp up to its action row is revealed. When the
-// row is a prompt action bar, its other controls keep following the bar's own
-// --actions-opacity, so only the timestamp stays visible without hovering.
-function buildKindRules(kind) {
-  const path = `[${TIMESTAMP_PATH_ATTR}="${kind}"]`;
-  return `
-    ${path} {
-      opacity: 1 !important;
-    }
-    ${ACTIONS_OPACITY_SELECTOR}${path} > :not([${TIMESTAMP_PATH_ATTR}]) {
-      opacity: var(--actions-opacity);
-    }
-`;
+function onPointerOut(event) {
+  if (hoveredMessage && !(event.relatedTarget instanceof Node && hoveredMessage.contains(event.relatedTarget))) {
+    dismissTooltip();
+  }
 }
 
-function buildStyleText(currentPreferences) {
-  const userRules = currentPreferences.user ? buildKindRules("user") : "";
-  const assistantRules = currentPreferences.assistant ? buildKindRules("assistant") : "";
-  return `${userRules}${assistantRules}`;
+function onKeyDown(event) {
+  if (event.key === "Escape") {
+    dismissTooltip();
+  }
 }
 
 function installStyle() {
@@ -280,15 +158,43 @@ function installStyle() {
   if (!style) {
     style = document.createElement("style");
     style.id = STYLE_ID;
-    document.head.appendChild(style);
+    document.head.append(style);
   }
-  style.textContent = buildStyleText(preferences);
+  style.textContent = `
+    ${preferences.user ? `
+      ${USER_MESSAGE_SELECTOR} ${USER_ACTION_TIME_SELECTOR},
+      ${USER_ROW_SELECTOR} > ${USER_HEADER_TIME_SELECTOR} {
+        display: none;
+      }
+    ` : ""}
+    ${preferences.assistant ? `
+      ${ASSISTANT_MESSAGE_SELECTOR} > ${ASSISTANT_ACTION_TIME_WRAPPER}:has(> ${NATIVE_TIME_SELECTOR}),
+      ${ASSISTANT_MESSAGE_SELECTOR} > ${ASSISTANT_HEADER_TIME_WRAPPER}:has(> ${NATIVE_TIME_SELECTOR}) {
+        display: none;
+      }
+    ` : ""}
+    #${TOOLTIP_ID} {
+      position: fixed;
+      inset: auto;
+      margin: 0;
+      max-width: calc(100vw - 16px);
+      pointer-events: none;
+      padding: 4px 8px;
+      border: 0;
+      border-radius: 6px;
+      background: var(--color-token-bg-inverse, CanvasText);
+      color: var(--color-token-text-inverse, Canvas);
+      font-size: 12px;
+      line-height: 1.5;
+      box-shadow: 0 2px 6px #0003;
+    }
+  `;
 }
 
 function applyPreferences(nextPreferences) {
-  preferences = normalizePreferences(nextPreferences);
+  preferences = nextPreferences;
+  dismissTooltip();
   installStyle();
-  refresh();
 }
 
 function renderSettings(root, api) {
@@ -301,7 +207,7 @@ function renderSettings(root, api) {
   heading.className = "flex flex-col gap-0.5";
   const title = document.createElement("div");
   title.className = "text-sm font-medium text-token-text-primary";
-  title.textContent = "Always show timestamps";
+  title.textContent = "Timestamp tooltips";
   const description = document.createElement("div");
   description.className = "text-sm text-token-text-secondary";
   description.textContent = "Disabled message types keep Codex's default timestamp behavior.";
@@ -313,12 +219,12 @@ function renderSettings(root, api) {
     {
       key: "user",
       label: "Sent messages",
-      description: "Show the send time below every prompt.",
+      description: "Show the send time when you hover a prompt.",
     },
     {
       key: "assistant",
       label: "Agent responses",
-      description: "Show the time below every assistant message, including progress updates.",
+      description: "Show the send time when you hover a response or progress update.",
     },
   ];
 
@@ -379,68 +285,29 @@ function start(api) {
     },
   }) ?? null;
 
-  const begin = () => {
-    domReadyHandler = null;
-    if (!document.body) {
-      return;
-    }
-
-    installStyle();
-    observer = new MutationObserver((records) => {
-      invalidateSentAtMs(records);
-      scheduleRefresh();
-    });
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-    });
-    refresh();
-  };
-
-  if (document.readyState === "loading") {
-    domReadyHandler = begin;
-    document.addEventListener("DOMContentLoaded", domReadyHandler, { once: true });
-  } else {
-    begin();
-  }
-
+  installStyle();
+  document.addEventListener("pointerover", onPointerOver);
+  document.addEventListener("pointerout", onPointerOut);
+  document.addEventListener("pointerdown", dismissTooltip);
+  document.addEventListener("keydown", onKeyDown);
+  document.addEventListener("scroll", dismissTooltip, true);
+  window.addEventListener("blur", dismissTooltip);
   api.log.info("Message Timestamps started");
 }
 
 function stop() {
   settingsHandle?.unregister();
   settingsHandle = null;
-  observer?.disconnect();
-  observer = null;
-  reactApi = null;
-  if (refreshTimer != null) {
-    clearTimeout(refreshTimer);
-    refreshTimer = null;
-  }
-  if (domReadyHandler) {
-    document.removeEventListener("DOMContentLoaded", domReadyHandler);
-    domReadyHandler = null;
-  }
-
+  document.removeEventListener("pointerover", onPointerOver);
+  document.removeEventListener("pointerout", onPointerOut);
+  document.removeEventListener("pointerdown", dismissTooltip);
+  document.removeEventListener("keydown", onKeyDown);
+  document.removeEventListener("scroll", dismissTooltip, true);
+  window.removeEventListener("blur", dismissTooltip);
+  dismissTooltip();
+  tooltip = null;
   document.getElementById(STYLE_ID)?.remove();
-  applyTimestampPaths(new Map());
-  applyAddedTimestamps(new Map());
-  sentAtMsCache = new WeakMap();
-  preferences = { ...DEFAULT_PREFERENCES };
+  reactApi = null;
 }
 
-module.exports = {
-  start,
-  stop,
-  __test: {
-    readPreferences,
-    normalizeSentAtMs,
-    readTimestampSentAtMs,
-    readUserMessageSentAtMs,
-    readAssistantMessageSentAtMs,
-    collectTimestampPaths,
-    collectMissingTimestamps,
-    formatTimestamp,
-    buildStyleText,
-  },
-};
+module.exports = { start, stop };
