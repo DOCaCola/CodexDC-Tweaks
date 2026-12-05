@@ -252,7 +252,7 @@ test("each feature gate is discovered from the renderer chunks and kept for the 
     get: (key: string, fallback: unknown) => (store.has(key) ? store.get(key) : fallback),
     set: (key: string, value: unknown) => store.set(key, value),
   };
-  const discover = (build: string, log = logger()) => discoverGates({ appPath: root, build, features: FEATURES, storage, log });
+  const discover = (build: string, log = logger()) => discoverGates({ webviewRoot: join(root, "webview"), build, features: FEATURES, storage, log });
   try {
     const log = logger();
     write({

@@ -50,13 +50,13 @@ async function scanGates(assets, features) {
 // Discovers each feature's renderer gate from the installed webview chunks.
 // Reading every chunk takes a while, so storage keeps the result for the
 // running Codex build and gate patterns only; any change replaces it.
-async function discoverGates({ appPath, build, features, storage, log }) {
+async function discoverGates({ webviewRoot, build, features, storage, log }) {
   const key = createHash("sha256")
     .update(JSON.stringify([build, features.map((feature) => [feature.capability, feature.gate.marker, feature.gate.patterns.map(String)])]))
     .digest("hex");
   let found = storage.get(CACHE_KEY, null);
   if (found?.key !== key) {
-    found = { key, gates: await scanGates(join(appPath, "webview", "assets"), features) };
+    found = { key, gates: await scanGates(join(webviewRoot, "assets"), features) };
     storage.set(CACHE_KEY, found);
   }
   const gates = new Map();

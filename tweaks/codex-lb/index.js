@@ -1,7 +1,7 @@
 "use strict";
 
 const Module = require("node:module");
-const { readFileSync, readdirSync, realpathSync, watch } = require("node:fs");
+const { existsSync, readFileSync, readdirSync, realpathSync, watch } = require("node:fs");
 const { homedir } = require("node:os");
 const { basename, dirname, join } = require("node:path");
 const { parse } = require("./vendor/smol-toml.cjs");
@@ -262,7 +262,10 @@ function start(api) {
     updateUsage();
   });
   const uninstallBundlePatch = installBundlePatch(api.log, join(appPath, ".vite", "build"), updateGates);
-  discoverGates({ appPath, build: host.app.getVersion(), features: FEATURES, storage: api.storage, log: api.log })
+  // Like the desktop, serve the renderer from webview.asar next to app.asar when it exists.
+  const webviewArchive = join(dirname(appPath), "webview.asar");
+  const webviewRoot = join(existsSync(webviewArchive) ? webviewArchive : appPath, "webview");
+  discoverGates({ webviewRoot, build: host.app.getVersion(), features: FEATURES, storage: api.storage, log: api.log })
     .then((found) => {
       gates = found;
       updateGates();
