@@ -304,6 +304,29 @@ test("project colors persist by identity across equal labels, renames and remoun
   } finally { h.cleanup(); }
 });
 
+test("linked headers save the local project color and preview the linked icon", async () => {
+  const h = setup();
+  try {
+    const linked = project(h.doc, "g-p-cloud", "Linked project");
+    linked.group.removeAttribute("role");
+    linked.group.setAttribute("data-sidebar-project-container-id", "project:local-id");
+    const icon = linked.header.querySelector("svg")!.parentElement!;
+    icon.removeAttribute("data-sidebar-project-drop-zone");
+    icon.className = "text-codex-icon";
+    h.sidebar.append(linked.group);
+    await h.settle();
+    const settings = h.settings();
+    h.selectColor(settings, "purple", 1);
+    assert.deepEqual(h.stored.projectColors, { [key("local-id")]: "purple" });
+    assert.equal(linked.group.getAttribute(colorAttr), "purple");
+    assert.equal(h.first.group.hasAttribute(colorAttr), false);
+    h.dom.window.HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+    linked.header.dispatchEvent(new h.dom.window.Event("codexdc:open-project-color", { bubbles: true }));
+    assert.ok(h.doc.querySelector("dialog .codexdc-project-color-preview-row svg"));
+    assert.equal(h.doc.querySelector("dialog [data-codexdc-color-select]")!.getAttribute("data-codexdc-color-value"), "purple");
+  } finally { h.cleanup(); }
+});
+
 test("explicit Auto, None, background preference and cross-window storage preserve other projects", async () => {
   const h = setup();
   try {

@@ -22,6 +22,20 @@ async function installPageBridge(enabled, loadModule = url => import(url)) {
   let components;
 
   const projectRow = "[data-app-action-sidebar-project-row][data-app-action-sidebar-project-id]";
+  function linkedMenuActions(menu, localId) {
+    if (!menu || !localId) return null;
+    if (Array.isArray(menu)) {
+      for (const child of menu) {
+        const actions = linkedMenuActions(child, localId);
+        if (actions) return actions;
+      }
+    } else if (menu.props?.linkedLocalProjectId === localId) {
+      return menu.props.ref?.current;
+    } else if (menu.type === Symbol.for("react.fragment")) {
+      return linkedMenuActions(menu.props.children, localId);
+    }
+    return null;
+  }
   function prepareProjectMenu(event) {
     if (event.type === "keydown" && event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
     const header = event.target instanceof Element && event.target.closest(projectRow);
@@ -30,7 +44,11 @@ async function installPageBridge(enabled, loadModule = url => import(url)) {
     const fiberKey = Object.getOwnPropertyNames(header).find(name => name.startsWith("__reactFiber$"));
     for (let fiber = header[fiberKey]; fiber; fiber = fiber.return) {
       const props = fiber.memoizedProps;
-      const actions = props?.projectId === id && props.actions?.props?.actionsRef?.current;
+      if (props?.projectId !== id) continue;
+      const container = header.closest("[data-sidebar-project-container-id^='project:']");
+      const actions = props.actions?.props?.actionsRef?.current ?? linkedMenuActions(
+        props.actions?.props?.menu, container?.getAttribute("data-sidebar-project-container-id").slice("project:".length),
+      );
       if (typeof actions?.getContextMenuItems !== "function") continue;
       const previous = projectActions.get(header);
       if (previous?.wrapped === actions.getContextMenuItems) return;

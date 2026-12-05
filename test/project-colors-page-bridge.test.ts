@@ -87,6 +87,29 @@ test("project context menus get a native color action while the bridge is active
   } finally { dom.window.close(); }
 });
 
+test("linked project context menu wraps only its own nested actions ref", async () => {
+  const { dom, install } = page('<div data-sidebar-project-container-id="project:local-id"><div data-app-action-sidebar-project-row data-app-action-sidebar-project-id="g-p-cloud"></div></div>');
+  const header = dom.window.document.querySelector("[data-app-action-sidebar-project-row]")!;
+  const original = () => [{ id: "settings" }];
+  const handle = { getContextMenuItems: original };
+  const menuProps = { linkedLocalProjectId: "different", ref: { current: handle } };
+  const fragment = (children: unknown) => ({ type: Symbol.for("react.fragment"), props: { children } });
+  (header as any).__reactFiber$test = { memoizedProps: {
+    projectId: "g-p-cloud", actions: { props: { menu: fragment([null, fragment({ props: menuProps })]) } },
+  } };
+  try {
+    await install(true);
+    const open = () => header.dispatchEvent(new dom.window.MouseEvent("contextmenu", { bubbles: true }));
+    open();
+    assert.equal(handle.getContextMenuItems, original);
+    menuProps.linkedLocalProjectId = "local-id";
+    open();
+    assert.deepEqual(Array.from(handle.getContextMenuItems(), item => item.id), ["settings", "codexdc-project-color"]);
+    await install(false);
+    assert.equal(handle.getContextMenuItems, original);
+  } finally { dom.window.close(); }
+});
+
 test("native picker bridge loads Appearance modules once, sends edits and unmounts removed or disabled controls", async () => {
   const { dom, install, settle } = page("<div data-codexdc-custom-picker data-codexdc-custom-value='#123456'></div>");
   const win = dom.window;

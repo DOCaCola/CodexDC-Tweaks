@@ -3,7 +3,8 @@
 const SIDEBAR = "[data-app-action-sidebar-scroll]";
 const HEADER = "[data-app-action-sidebar-project-row][data-app-action-sidebar-project-id]";
 const OPEN_MENU = "[role='menu'][data-state='open']";
-const GROUP = "[data-sidebar-project-kind][role='listitem']";
+const GROUP = "[data-sidebar-project-kind]:is([role='listitem'], div[data-sidebar-project-container-id^='project:'])";
+const PROJECT_ICON = ":is([data-sidebar-project-drop-zone='project-icon'], .text-codex-icon) > svg";
 const COLOR = "data-codexdc-project-color";
 const TINT = "data-codexdc-project-tint";
 const TITLE = "data-codexdc-project-color-header";
@@ -57,7 +58,7 @@ ${PALETTE.map(([id, , value]) => `[${COLOR}="${id}"] { --codexdc-project-accent:
   border-radius: 8px;
 }
 [${COLOR}] [${TITLE}] :is(span[id] > [data-marquee-text], .codexdc-project-preview-title):not([data-native-menu-surface] *),
-[${COLOR}] [${TITLE}] [data-sidebar-project-drop-zone="project-icon"] svg {
+[${COLOR}] [${TITLE}] ${PROJECT_ICON}:not(button *, [data-native-menu-surface] *) {
   color: color-mix(in srgb, var(--codexdc-project-accent) 80%, var(--color-text));
 }
 [${CONVERSATION}] [data-thread-title] {
@@ -194,10 +195,12 @@ function createProjectColors(api, doc) {
   function readProjectRow(header) {
     const group = projectGroup(header);
     if (!group) return null;
-    const key = JSON.stringify([
-      group.getAttribute("data-sidebar-project-kind"),
-      header.getAttribute("data-app-action-sidebar-project-id"),
-    ]);
+    // Linked headers identify the ChatGPT project. Their drop container
+    // identifies the local project used by Codex threads and Activity.
+    const container = group.getAttribute("data-sidebar-project-container-id");
+    const id = container?.startsWith("project:") ? container.slice("project:".length)
+      : header.getAttribute("data-app-action-sidebar-project-id");
+    const key = JSON.stringify([group.getAttribute("data-sidebar-project-kind"), id]);
     return { header, group, key, label: header.getAttribute("data-app-action-sidebar-project-label") || header.textContent.trim() };
   }
   function flush() {
@@ -286,7 +289,7 @@ function createProjectColors(api, doc) {
       subtree: true, childList: true, attributes: true,
       attributeFilter: [
         "data-app-action-sidebar-project-id", "data-app-action-sidebar-project-row",
-        "data-app-action-sidebar-project-label", "data-sidebar-project-kind",
+        "data-app-action-sidebar-project-label", "data-sidebar-project-kind", "data-sidebar-project-container-id",
         "data-app-action-sidebar-thread-id", "data-app-action-sidebar-thread-row", "data-state",
       ],
     });
@@ -487,7 +490,8 @@ function createProjectColors(api, doc) {
     sampleHeader.setAttribute(TITLE, "");
     const icon = doc.createElement("span");
     icon.setAttribute("data-sidebar-project-drop-zone", "project-icon");
-    icon.append(row.header.querySelector("[data-sidebar-project-drop-zone='project-icon'] svg").cloneNode(true));
+    const projectIcon = row.header.querySelector(PROJECT_ICON + ":not(button *, [data-native-menu-surface] *)");
+    if (projectIcon) icon.append(projectIcon.cloneNode(true));
     const sampleTitle = doc.createElement("span");
     sampleTitle.className = "select-none codexdc-project-preview-title";
     sampleTitle.textContent = row.label;

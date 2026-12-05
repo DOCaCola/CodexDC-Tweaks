@@ -29,6 +29,10 @@ Manual choices use the app's project kind and ID, so renaming a project preserve
 its color and equal display names do not share preferences. Choices synchronize
 between windows. Disabling the tweak removes its styling and menu items.
 
+Projects linked to ChatGPT use the same local project color in the linked
+sidebar header and in Codex Activity. Use **Project color…** on the linked
+header or choose the project in the tweak settings.
+
 Inspired by [Bennett's UI Improvements](https://github.com/b-nnett/codex-plusplus-bennett-ui).
 [CodexPlusPlus issue #1336](https://github.com/BigPizzaV3/CodexPlusPlus/issues/1336)
 reports stuttering when expanding/collapsing projects with several conversations.
