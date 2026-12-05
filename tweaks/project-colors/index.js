@@ -629,37 +629,41 @@ function createProjectColors(api, doc) {
         settingsRoots.delete(root);
         continue;
       }
-      root.replaceChildren();
-      root.classList.add("codexdc-project-color-settings");
-      const tintLabel = doc.createElement("label");
-      const checkbox = doc.createElement("input");
-      checkbox.type = "checkbox";
-      checkbox.checked = tint;
-      checkbox.addEventListener("change", () => {
-        tint = checkbox.checked;
-        api.storage.set(TINT_KEY, tint);
-        repaint();
-      });
-      tintLabel.append(checkbox, "Tint project backgrounds");
-      root.append(tintLabel);
-      const projects = new Map([...rows.values()].map(row => [row.key, row]));
-      if (!projects.size) {
-        const empty = doc.createElement("p");
-        empty.textContent = "Open the sidebar to choose project colors.";
-        root.append(empty);
-      }
-      for (const row of projects.values()) {
-        const setting = doc.createElement("div");
-        setting.className = "codexdc-project-color-setting-row";
-        const label = doc.createElement("span");
-        // Preserve the display label but distinguish equal names in settings.
-        label.textContent = row.label;
-        label.title = row.header.getAttribute("data-app-action-sidebar-project-id");
-        const value = colors[row.key] ?? "none";
-        const control = colorControl(value, `Color for ${row.label}`, color => setColor(row.key, color, false));
-        setting.append(label, control.element);
-        root.append(setting);
-      }
+      renderSettingsRoot(root);
+    }
+  }
+  // Settings sections are rendered before their row is attached to the page.
+  function renderSettingsRoot(root) {
+    root.replaceChildren();
+    root.classList.add("codexdc-project-color-settings");
+    const tintLabel = doc.createElement("label");
+    const checkbox = doc.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = tint;
+    checkbox.addEventListener("change", () => {
+      tint = checkbox.checked;
+      api.storage.set(TINT_KEY, tint);
+      repaint();
+    });
+    tintLabel.append(checkbox, "Tint project backgrounds");
+    root.append(tintLabel);
+    const projects = new Map([...rows.values()].map(row => [row.key, row]));
+    if (!projects.size) {
+      const empty = doc.createElement("p");
+      empty.textContent = "Open the sidebar to choose project colors.";
+      root.append(empty);
+    }
+    for (const row of projects.values()) {
+      const setting = doc.createElement("div");
+      setting.className = "codexdc-project-color-setting-row";
+      const label = doc.createElement("span");
+      // Preserve the display label but distinguish equal names in settings.
+      label.textContent = row.label;
+      label.title = row.header.getAttribute("data-app-action-sidebar-project-id");
+      const value = colors[row.key] ?? "none";
+      const control = colorControl(value, `Color for ${row.label}`, color => setColor(row.key, color, false));
+      setting.append(label, control.element);
+      root.append(setting);
     }
   }
   function syncStorage(event) {
@@ -676,7 +680,7 @@ function createProjectColors(api, doc) {
     id: "project-colors", title: "Project Colors",
     render(root) {
       settingsRoots.add(root);
-      renderSettings();
+      renderSettingsRoot(root);
       return () => settingsRoots.delete(root);
     },
   });

@@ -68,8 +68,9 @@ function setup(stored: Record<string, unknown> = {}, runAnimationFrames = true) 
   const settle = () => new Promise(resolve => dom.window.setTimeout(resolve, 30));
   const settings = () => {
     const root = doc.createElement("section");
-    doc.body.append(root);
     section.render(root);
+    // The settings page renders sections before attaching their row.
+    doc.body.append(root);
     return root;
   };
   const selectColor = (root: Element, color: string, index = 0) => {
