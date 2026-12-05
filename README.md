@@ -9,6 +9,7 @@ Install and update them from the **Tweak Store** inside CodexDC.
 | Hide Get Plus Button | Hide the profile upgrade control |
 | Message Timestamps | Show message send times on hover |
 | Project Colors | Color project folders, titles and Activity conversations, with presets or custom colors |
+| Remember Predictions | Restore the last composer suggestion for an unchanged turn after restarting CodexDC |
 | Restart Session Command | Add a command to restart the shared local backend |
 | Shell Display Fixes | Simplify displayed MSYS shell prefixes on Windows |
 | Usage Lock Override | Keep model selection and chat input available after usage exhaustion |
@@ -31,6 +32,11 @@ separate choices. Background tints can be switched off independently.
 
 Mac compatibility is pending real-app validation. The restart command affects
 the shared local backend, so finish active tasks before using it.
+
+Remember Predictions keeps one suggestion per chat in this desktop profile.
+With Show predictions enabled, reopening a chat on the same account, host, and
+turn can display its saved suggestion immediately. New turns use the normal
+prediction flow. Suggestions are stored separately from chat history.
 
 Each tweak keeps its own manifest version and stable ID. The generated catalog
 pins an exact source commit and subdirectory. Local edited copies are not
