@@ -27,7 +27,7 @@ function fakeRuntime({ React, Client, site = true }: { React: any, Client: any, 
   runtime.m = {
     unrelated: source("unrelated(e,t,n){n.e(1)}"),
     loader: source(site
-      ? 'loader(e,t,n){let s=l(async()=>(await Promise.all([n.e(11),n.e("settings-chunk")]).then(n.bind(n,"settingsId"))).GeneralSettings)}'
+      ? 'loader(e,t,n){let s=l(async()=>(await Promise.all([n.e(11),n.e("settings-chunk")]).then(()=>n("settingsId"))).GeneralSettings)}'
       : "loader(e,t,n){}"),
   };
   runtime.c = { react: { exports: React }, reactAlias: { exports: React }, client: { exports: Client }, other: { exports: {} } };

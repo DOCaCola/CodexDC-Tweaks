@@ -109,8 +109,9 @@ async function installPageBridge(enabled, loadModule = url => import(url)) {
       && typeof exports.useState === "function" && typeof exports.version === "string", "React");
     const client = loaded(exports => typeof exports?.createRoot === "function", "React DOM client");
 
-    // Replay the app's own lazy import of the Appearance settings page.
-    const site = /\(await (Promise\.all\(\[[^\]]*\]\)|[$\w]+\.e\([^()]*\))\.then\([$\w]+\.bind\([$\w]+,"([^"]+)"\)\)\)\.GeneralSettings\b/g;
+    // Replay the app's own lazy import of the Appearance settings page. The
+    // module ID is the only string the .then() callback passes to the runtime.
+    const site = /\(await (Promise\.all\(\[[^\]]*\]\)|[$\w]+\.e\([^()]*\))\.then\([^"]*"([^"]+)"\)\)\)\.GeneralSettings\b/g;
     const sites = new Map();
     for (const factory of Object.values(runtime.m)) {
       const source = String(factory);
