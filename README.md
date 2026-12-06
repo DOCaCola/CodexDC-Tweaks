@@ -6,6 +6,7 @@ Install and update them from the **Tweak Store** inside CodexDC.
 | Tweak | Purpose |
 | --- | --- |
 | codex-lb | Integrate Codex desktop with codex-lb providers and enable the functionality they support |
+| Departments | Give project chats Primary or Worker roles and switch between compact departments and the full chat list |
 | Hide Get Plus Button | Hide the profile upgrade control |
 | Message Timestamps | Show message send times on hover |
 | Project Colors | Color project folders, titles and Activity conversations, with presets or custom colors |

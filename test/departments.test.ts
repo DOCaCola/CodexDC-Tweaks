@@ -1,0 +1,144 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import test from "node:test";
+import { JSDOM } from "jsdom";
+
+const require = createRequire(import.meta.url);
+const { createSidebar } = require("../tweaks/departments/index.js").__test;
+const project = JSON.stringify(["local", "project:local-folder"]);
+const chat = (id: string) => JSON.stringify(["local", "local:" + id]);
+const role = (role: string, title: string) => ({ role, title, route: "/local/test" });
+
+function fixture() {
+  const dom = new JSDOM('<aside data-app-action-sidebar-scroll></aside>', { pretendToBeVisual:true });
+  const doc = dom.window.document;
+  const aside = doc.querySelector("aside")!;
+  function group(id: string) {
+    const node = doc.createElement("div");
+    node.dataset.sidebarProjectKind = "local";
+    node.dataset.sidebarProjectContainerId = "project:" + id;
+    node.innerHTML = '<div role="button" data-app-action-sidebar-project-row data-app-action-sidebar-project-label="Same name" data-app-action-sidebar-project-id="cloud-id" data-app-action-sidebar-project-collapsed="false"><span><button aria-haspopup="menu"></button></span></div><div role="list"></div>';
+    aside.append(node);
+    return node;
+  }
+  const folder = group("local-folder"), other = group("another-folder");
+  function row(id: string, title: string, parent = folder) {
+    const item = doc.createElement("div");
+    item.setAttribute("role", "listitem");
+    item.innerHTML = '<div data-app-action-sidebar-thread-row><button data-interactive-row-button><span data-thread-title></span></button></div>';
+    const row = item.firstElementChild as HTMLElement;
+    Object.assign(row.dataset, { appActionSidebarThreadId: "local:" + id, appActionSidebarThreadHostId: "local", appActionSidebarThreadTitle: title });
+    row.querySelector("span")!.textContent = title;
+    parent.querySelector("[role=list]")!.append(item);
+    return row;
+  }
+  const primary = row("director", "A - Director"), worker = row("engineering", "S - Engineering"), none = row("chat", "Notes");
+  const unrelated = row("engineering", "Independent", other);
+  let settings: any;
+  const calls: any[] = [];
+  const api = {
+    settings:{ register(section: any) { settings = section; return { unregister() {} }; } },
+    ipc:{ invoke: async (...args: any[]) => { calls.push(args); return {}; }, send: (...args: any[]) => calls.push(args) },
+    log: { error: assert.fail },
+  };
+  const start = () => createSidebar(api, doc, { version:0, projects:{}, pattern:"" });
+  return { dom, doc, folder, primary, worker, none, unrelated, calls, start, settings: () => settings,
+    frame: () => new Promise(resolve => dom.window.requestAnimationFrame(resolve)) };
+}
+
+test("compact role projection, statuses, native navigation, full list, collapse and cleanup", async () => {
+  const f = fixture(), ui = f.start();
+  try {
+    assert.equal(f.doc.querySelector("[data-departments-ui]"), null);
+    ui.update({version:1,pattern:"^[AS]\\s*-\\s*",projects:{[project]:{
+      [chat("director")]:role("Primary","A - Director"), [chat("engineering")]:role("Worker","S - Engineering"),
+      [chat("older")]:role("Primary","A - Older"),
+    }}});
+    f.worker.dataset.sidebarIndicator = "working";
+    await f.frame();
+    const tile = f.folder.querySelector<HTMLButtonElement>(".departments-worker")!;
+    assert.equal(tile.title, "Engineering · Working");
+    assert.equal(f.primary.querySelector("[data-thread-title]")?.getAttribute("data-departments-short"), "Director");
+    assert.ok(f.none.parentElement!.hasAttribute("data-departments-hidden"));
+    assert.ok(f.worker.parentElement!.hasAttribute("data-departments-hidden"));
+    assert.equal(f.unrelated.closest("[data-departments-hidden]"), null);
+    let opened = 0;
+    f.worker.querySelector("button")!.onclick = () => { opened++; };
+    tile.click();
+    assert.equal(opened, 1);
+    const old = f.folder.querySelector<HTMLButtonElement>(".departments-fallback")!;
+    assert.equal(old.textContent, "Older");
+    old.click();
+    assert.deepEqual(f.calls.pop(), ["open",project,chat("older")]);
+    for (const [indicator, expected] of [["error","Engineering · Error"],["unread","Engineering"],["needsInput","Engineering"]]) {
+      f.worker.dataset.sidebarIndicator = indicator;
+      await new Promise(resolve => setTimeout(resolve, 30));
+      assert.equal(tile.title, expected);
+    }
+    const toggle = f.folder.querySelector<HTMLButtonElement>(".departments-toggle")!;
+    toggle.click(); await f.frame();
+    assert.equal(f.folder.querySelector(".departments-worker"), null);
+    assert.equal(f.folder.querySelector("[data-departments-hidden]"), null);
+    assert.equal(f.folder.querySelectorAll(".departments-fallback").length, 1);
+    toggle.click(); await f.frame();
+    f.folder.querySelector<HTMLElement>("[data-app-action-sidebar-project-row]")!.dataset.appActionSidebarProjectCollapsed = "true";
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.equal(f.folder.querySelector(".departments-panel"), null);
+    ui.update({version:2, projects:{}, pattern:""}); await f.frame();
+    assert.equal(f.folder.querySelector("[data-departments-hidden],[data-departments-ui],[data-departments-short]"), null);
+  } finally { ui.stop(); f.dom.window.close(); }
+});
+
+test("assignments use chat and project IDs from the row, via settings or the native context gesture", () => {
+  const f = fixture(), ui = f.start();
+  try {
+    const root = f.doc.createElement("section");
+    f.settings().render(root);
+    const roleField = [...root.querySelectorAll("label")].find(l => l.textContent?.startsWith("A - Director"))!.querySelector("select")!;
+    roleField.value = "Primary";
+    roleField.dispatchEvent(new f.dom.window.Event("change"));
+    const target = {project, chat:chat("director"), title:"A - Director"};
+    assert.deepEqual(f.calls.pop(), ["assign",target,"Primary"]);
+    f.primary.dispatchEvent(new f.dom.window.MouseEvent("contextmenu", { bubbles:true, clientX:5, clientY:8 }));
+    assert.deepEqual(f.calls.pop(), ["context",{target,x:5,y:8}]);
+    root.querySelector("input")!.value = "[";
+    root.querySelector("button")!.click();
+    assert.ok(root.textContent!.includes("Invalid regular expression"));
+  } finally { ui.stop(); f.dom.window.close(); }
+});
+
+test("native menu keeps stock actions, roles survive restart, and navigation works beyond the visible page", async () => {
+  const file = require.resolve("../tweaks/departments/main.js");
+  const data = new Map(), handlers = new Map(), listeners = new Map(), messages: any[] = [];
+  const wc = { isDestroyed:()=>false, getURL:()=>"app://-/index.html", getZoomFactor:()=>1,
+    executeJavaScript:async()=>"/local/older", send:(...args:any[])=>messages.push(args) };
+  class Menu { items:any[] = []; append(i:any){this.items.push(i);} popup(_options:unknown){} }
+  const nativePopup = Menu.prototype.popup;
+  const electron = { Menu, MenuItem:class {constructor(item:unknown){Object.assign(this,item);}}, webContents:{getAllWebContents:()=>[wc]},
+    ipcMain:{handle:handlers.set.bind(handlers),removeHandler:handlers.delete.bind(handlers),on:listeners.set.bind(listeners),removeListener:listeners.delete.bind(listeners)} };
+  const mod = {exports:{} as any};
+  runInNewContext(readFileSync(file,"utf8"),{module:mod,require:()=>electron});
+  const api = {storage:{get:(k:string,d:any)=>data.get(k)??d,set:data.set.bind(data)},log:{error:assert.fail}};
+  const channel = "codexpp:local.departments:", event = {sender:wc}, target = {project,chat:chat("older"),title:"S - Older"};
+  const invoke = (name:string,...args:any[])=>handlers.get(channel+name)(event,...args);
+  let main = mod.exports.start(api);
+  try {
+    listeners.get(channel+"context")(event,{target,x:5,y:8});
+    const menu = new Menu(); menu.append({label:"Rename"});
+    menu.popup({window:{webContents:wc},x:5,y:8});
+    assert.equal(menu.items[0].label,"Rename");
+    const choices = menu.items[2].submenu;
+    assert.equal(choices.find((r:any)=>r.label==="None").checked,true);
+    choices.find((r:any)=>r.label==="Worker").click();
+    await new Promise(resolve=>setImmediate(resolve));
+    main.stop(); main=mod.exports.start(api);
+    assert.equal(invoke("load").projects[project][target.chat].role,"Worker");
+    invoke("open",project,target.chat);
+    assert.equal(messages.at(-1)[1].path,"/local/older");
+    await invoke("assign",target,"None");
+    assert.equal(Object.keys(invoke("load").projects).length,0);
+    assert.throws(()=>invoke("pattern","["));
+  } finally { main.stop(); assert.equal(Menu.prototype.popup,nativePopup); }
+});
