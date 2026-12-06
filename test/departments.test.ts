@@ -93,6 +93,26 @@ test("compact role projection, statuses, native navigation, full list, collapse 
   } finally { ui.stop(); f.dom.window.close(); }
 });
 
+test("short titles preserve the native chat title layout and its original text", async () => {
+  const f = fixture();
+  const viewport = f.primary.querySelector("[data-thread-title]")!;
+  viewport.innerHTML = '<span><span data-marquee-content><span dir="auto"><span>A - Director</span></span></span></span>';
+  const label = viewport.querySelector("[dir]")!;
+  const ui = f.start();
+  try {
+    const projects = { [project]: { [chat("director")]: role("Primary", "A - Director") } };
+    ui.update({version:1, pattern:"^[AS]\\s*-\\s*", projects});
+    await f.frame();
+    assert.equal(viewport.hasAttribute("data-departments-short"), false);
+    assert.equal(label.getAttribute("data-departments-short"), "Director");
+    assert.equal(label.textContent, "A - Director");
+    ui.update({version:2, pattern:"", projects});
+    await f.frame();
+    assert.equal(label.hasAttribute("data-departments-short"), false);
+    assert.equal(label.textContent, "A - Director");
+  } finally { ui.stop(); f.dom.window.close(); }
+});
+
 test("compact workers remove native list padding and the whole pagination row until expanded", async () => {
   const f = fixture();
   const list = f.folder.querySelector('[role="list"]')!;

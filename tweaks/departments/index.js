@@ -12,9 +12,12 @@ const MODEL_PREFIX = "^[AS]\\s*-\\s*";
 const css = `
 [data-departments-hidden] { display: none !important; }
 [data-departments-list-end] { padding-block-end: 0 !important; }
-[data-departments-short] { font-size: 0 !important; }
 [data-departments-short] > * { display: none !important; }
-[data-departments-short]::after { content: attr(data-departments-short); font-size: var(--text-sm, .875rem); }
+[data-departments-short]::after { content: attr(data-departments-short); }
+/* Plain-text titles have no child element to hide. Keep their native line box. */
+[data-departments-short]:not(:has(> *)) { position:relative; visibility:hidden; }
+[data-departments-short]:not(:has(> *))::after { position:absolute; inset:0; visibility:visible;
+  align-content:center; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .departments-toggle { display:inline-grid; place-items:center; width:24px; height:24px; flex:none; border-radius:5px; color:inherit; opacity:0; }
 [data-app-action-sidebar-project-row]:is(:hover,:focus-within) .departments-toggle,
 .departments-toggle:focus-visible { opacity:1; }
@@ -41,7 +44,7 @@ const css = `
 .departments-worker .departments-status[data-state=""] { display:none; }
 .departments-worker[aria-current="page"]:not(:hover,:focus-visible) { background:color-mix(in srgb,currentColor 30%,transparent); }
 .departments-fallback { display:flex; align-items:center; gap:6px; height:var(--height-token-row,28px);
-  min-width:0; text-align:start; border-radius:5px; font:inherit; }
+  min-width:0; text-align:start; border-radius:5px; }
 .departments-fallback > span:first-child { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; flex:1; }
 [data-departments-ui] button:focus-visible, .departments-toggle:focus-visible { outline:2px solid currentColor; outline-offset:-2px; }
 .departments-status[data-state="working"] { width:11px; height:11px; border:1.5px solid currentColor; border-right-color:transparent;
@@ -261,7 +264,7 @@ function createSidebar(api, doc, initial) {
     }
     if (live?.dataset.appActionSidebarThreadActive === "true") node.setAttribute("aria-current", "page");
     else node.removeAttribute("aria-current");
-    node.className = tile ? "departments-worker" : "departments-fallback";
+    node.className = tile ? "departments-worker" : "departments-fallback text-base leading-5";
     if (tile && node.parentElement?.parentElement !== view.workers) {
       const slot = doc.createElement("div");
       slot.className = "departments-slot";
@@ -310,8 +313,12 @@ function createSidebar(api, doc, initial) {
           wanted.set(item && item !== group && group.contains(item) && !item.contains(header) ? item : row, ["data-departments-hidden", ""]);
         } else if (roles[chat] && pattern) {
           const title = row.dataset.appActionSidebarThreadTitle;
-          const node = row.querySelector("[data-thread-title]");
-          if (node && title && short(title) !== title) wanted.set(node, ["data-departments-short", short(title)]);
+          const viewport = row.querySelector("[data-thread-title]");
+          if (viewport && title && short(title) !== title) {
+            // Keep the native scrolling track, line box and bidi wrapper in place.
+            const labels = viewport.querySelectorAll("[data-marquee-content] > [dir]");
+            for (const label of labels.length ? labels : [viewport]) wanted.set(label, ["data-departments-short", short(title)]);
+          }
         }
       }
       if (!full) {
