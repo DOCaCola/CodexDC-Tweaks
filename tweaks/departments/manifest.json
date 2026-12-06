@@ -1,8 +1,9 @@
 {
   "id": "local.departments",
   "name": "Departments",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Keep primary chats and compact worker tiles together in the project sidebar.",
+  "iconUrl": "./icon.png",
   "scope": "both",
   "main": "index.js",
   "githubRepo": "DOCaCola/CodexDC-Tweaks",

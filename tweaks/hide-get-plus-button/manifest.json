@@ -1,7 +1,7 @@
 {
   "id": "local.hide-get-plus-button",
   "name": "Hide Get Plus Button",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Hides the profile upgrade control shown as Get Plus or Upgrade for higher limits.",
   "iconUrl": "./icon.png",
   "scope": "renderer",

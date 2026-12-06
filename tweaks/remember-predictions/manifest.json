@@ -1,8 +1,9 @@
 {
   "id": "local.remember-predictions",
   "name": "Remember Predictions",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Keeps recent composer suggestions available after a restart while their chat's latest turn is unchanged.",
+  "iconUrl": "./icon.png",
   "scope": "main",
   "main": "index.js",
   "githubRepo": "DOCaCola/CodexDC-Tweaks",
