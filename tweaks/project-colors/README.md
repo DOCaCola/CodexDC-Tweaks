@@ -29,6 +29,11 @@ Manual choices use the app's project kind and ID, so renaming a project preserve
 its color and equal display names do not share preferences. Choices synchronize
 between windows. Disabling the tweak removes its styling and menu items.
 
+CodexDC saves colors and the background tint setting in
+`storage/local.project-colors.json` in its user data directory. They survive
+a renderer profile reset. On upgrade, the tweak imports existing choices from
+the renderer when those settings are absent from its disk file.
+
 Projects linked to ChatGPT use the same local project color in the linked
 sidebar header and in Codex Activity. Use **Project color…** on the linked
 header or choose the project in the tweak settings.

@@ -5,6 +5,7 @@ import { JSDOM } from "jsdom";
 
 const require = createRequire(import.meta.url);
 const { createProjectColors, automaticColor } = require("../tweaks/project-colors/index.js").__test;
+const { createPreferences } = require("../tweaks/project-colors/preferences.js");
 const colorAttr = "data-codexdc-project-color";
 const titleAttr = "data-codexdc-project-color-header";
 const key = (id: string, kind = "local") => JSON.stringify([kind, id]);
@@ -64,7 +65,9 @@ function setup(stored: Record<string, unknown> = {}, runAnimationFrames = true) 
   const sidebar = doc.querySelector("aside")!;
   const first = project(doc, "/work/one");
   sidebar.append(first.group);
-  const controller = createProjectColors(api, doc);
+  const preferences = createPreferences(api.storage);
+  const controller = createProjectColors(api, doc, preferences.load({}), (change: unknown) => preferences.edit(change));
+  const sync = () => controller.update(preferences.load({}));
   const settle = () => new Promise(resolve => dom.window.setTimeout(resolve, 30));
   const settings = () => {
     const root = doc.createElement("section");
@@ -80,7 +83,7 @@ function setup(stored: Record<string, unknown> = {}, runAnimationFrames = true) 
   };
   const cleanup = () => { controller.stop(); dom.window.close(); };
   const setBridge = (value: boolean) => { bridge = value; };
-  return { dom, doc, sidebar, first, controller, stored, settle, settings, selectColor, cleanup, setBridge, scheduled: () => scheduled, unregistered: () => unregistered };
+  return { dom, doc, sidebar, first, controller, stored, sync, settle, settings, selectColor, cleanup, setBridge, scheduled: () => scheduled, unregistered: () => unregistered };
 }
 
 function activityThread(doc: Document, id: string, projectId: string | null, kind = "local") {
@@ -117,7 +120,7 @@ test("Recents and pinned threads inherit saved project colors without mounted pr
     assert.equal(remote.getAttribute(colorAttr), "purple");
     assert.equal(projectless.hasAttribute(colorAttr), false);
     h.stored.projectColors = { [key("/work/one")]: "auto", [key("ssh", "remote")]: "green" };
-    h.dom.window.dispatchEvent(new h.dom.window.StorageEvent("storage", { key: "codexpp:storage:local.project-colors" }));
+    h.sync();
     assert.equal(recent.getAttribute(colorAttr), automaticColor(key("/work/one")));
     assert.equal(remote.getAttribute(colorAttr), "green");
     assert.equal(recent.style.getPropertyValue("--codexdc-project-accent"), "");
@@ -153,7 +156,7 @@ test("Recents acquire newly chosen colors and avoid ambiguous local/remote proje
     assert.equal(recent.hasAttribute(colorAttr), false);
     const collision = recentThread(h.doc, "local:collision", "shared");
     h.stored.projectColors = { [key("shared")]: "red" };
-    h.dom.window.dispatchEvent(new h.dom.window.StorageEvent("storage", { key: "codexpp:storage:local.project-colors" }));
+    h.sync();
     h.sidebar.append(collision);
     await h.settle();
     assert.equal(collision.getAttribute(colorAttr), "red");
@@ -224,7 +227,7 @@ test("custom hex colors persist, synchronize and remove their CSS when switching
     assert.equal(hex.checkValidity(), true);
     assert.equal(thread.style.getPropertyValue("--codexdc-project-accent"), "#123456");
     h.stored.projectColors = { [key("/work/one")]: "#abcdef" };
-    h.dom.window.dispatchEvent(new h.dom.window.StorageEvent("storage", { key: "codexpp:storage:local.project-colors" }));
+    h.sync();
     assert.equal(thread.style.getPropertyValue("--codexdc-project-accent"), "#abcdef");
     h.selectColor(root, "green");
     assert.equal(thread.getAttribute(colorAttr), "green");
@@ -350,7 +353,7 @@ test("explicit Auto, None, background preference and cross-window storage preser
     assert.equal(h.first.group.hasAttribute("data-codexdc-project-tint"), false);
     assert.equal(h.stored.tintBackgrounds, false);
     h.stored.projectColors = { [key("/work/one")]: "pink" };
-    h.dom.window.dispatchEvent(new h.dom.window.StorageEvent("storage", { key: "codexpp:storage:local.project-colors" }));
+    h.sync();
     assert.equal(h.first.group.getAttribute(colorAttr), "pink");
     assert.equal(root.querySelector("[data-codexdc-color-select]")!.getAttribute("data-codexdc-color-value"), "pink");
   } finally { h.cleanup(); }

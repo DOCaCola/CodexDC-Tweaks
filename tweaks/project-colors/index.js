@@ -113,7 +113,7 @@ ${PALETTE.map(([id, , value]) => `[${COLOR}="${id}"] { --codexdc-project-accent:
 
 // All recoloring uses semantic sidebar attributes and CSS. In particular, native
 // collapse animations (style/class/aria-expanded changes) never schedule work.
-function createProjectColors(api, doc) {
+function createProjectColors(api, doc, initial, save) {
   const win = doc.defaultView;
   const rows = new Map();
   const conversations = new Map();
@@ -122,8 +122,8 @@ function createProjectColors(api, doc) {
   const dirty = new Set();
   const menuItems = new Map();
   const settingsRoots = new Set();
-  let colors = api.storage.get(COLORS_KEY, {});
-  let tint = api.storage.get(TINT_KEY, true);
+  let colors = initial.projectColors;
+  let tint = initial.tintBackgrounds;
   let frame = null;
   let dialog = null;
   let stopped = false;
@@ -298,11 +298,10 @@ function createProjectColors(api, doc) {
     for (const menu of root.querySelectorAll(OPEN_MENU)) attachMenu(menu);
   }
   function setColor(key, color, refreshSettings = true) {
-    // Read at the time of the edit so other windows' selections are preserved.
-    colors = { ...api.storage.get(COLORS_KEY, {}) };
+    colors = { ...colors };
     if (color === "none") delete colors[key];
     else colors[key] = color;
-    api.storage.set(COLORS_KEY, colors);
+    save({ key, color });
     repaint();
     if (refreshSettings) renderSettings();
   }
@@ -646,7 +645,7 @@ function createProjectColors(api, doc) {
     checkbox.checked = tint;
     checkbox.addEventListener("change", () => {
       tint = checkbox.checked;
-      api.storage.set(TINT_KEY, tint);
+      save({ tintBackgrounds: tint });
       repaint();
     });
     tintLabel.append(checkbox, "Tint project backgrounds");
@@ -670,14 +669,14 @@ function createProjectColors(api, doc) {
       root.append(setting);
     }
   }
-  function syncStorage(event) {
-    if (event.key !== "codexpp:storage:local.project-colors") return;
-    colors = api.storage.get(COLORS_KEY, {});
-    tint = api.storage.get(TINT_KEY, true);
+  function update(settings) {
+    if (stopped) return;
+    if (tint === settings.tintBackgrounds && JSON.stringify(colors) === JSON.stringify(settings.projectColors)) return;
+    colors = settings.projectColors;
+    tint = settings.tintBackgrounds;
     repaint();
     renderSettings();
   }
-  win.addEventListener("storage", syncStorage);
   // The main process installs the page bridge on its own schedule.
   doc.addEventListener("codexdc:project-colors-bridge", repaint);
   const unregister = api.settings.register({
@@ -689,13 +688,13 @@ function createProjectColors(api, doc) {
     },
   });
   return {
+    update,
     stop() {
       stopped = true;
       bodyObserver.disconnect();
       for (const observer of sidebars.values()) observer.disconnect();
       if (frame !== null) win.cancelAnimationFrame(frame);
       doc.removeEventListener("codexdc:open-project-color", onProjectColor);
-      win.removeEventListener("storage", syncStorage);
       doc.removeEventListener("codexdc:project-colors-bridge", repaint);
       unregister.unregister();
       dialog?.remove();
@@ -715,10 +714,37 @@ function createProjectColors(api, doc) {
 
 let controller;
 module.exports = {
-  start(api) {
-    controller = api.process === "main"
-      ? require("./page-bridge.js").startPageBridge(api)
-      : createProjectColors(api, document);
+  async start(api) {
+    if (api.process === "main") {
+      const bridge = require("./page-bridge.js").startPageBridge(api);
+      const stopPreferences = require("./preferences.js").startPreferences(api);
+      controller = { stop() { stopPreferences(); bridge.stop(); } };
+      return;
+    }
+    let latest;
+    let view;
+    function receive(state) {
+      if (latest && state.revision <= latest.revision) return;
+      latest = state;
+      view?.update(state);
+    }
+    const unsubscribe = api.ipc.on("changed", receive);
+    try {
+      receive(await api.ipc.invoke("load", {
+        projectColors: api.storage.get(COLORS_KEY, {}),
+        tintBackgrounds: api.storage.get(TINT_KEY),
+      }));
+      view = createProjectColors(api, document, latest, change => {
+        api.ipc.invoke("edit", change).catch(error => {
+          api.log.error("Could not save project color preferences", error);
+          view.update(latest);
+        });
+      });
+      controller = { stop() { unsubscribe(); view.stop(); } };
+    } catch (error) {
+      unsubscribe();
+      throw error;
+    }
   },
   stop() { controller?.stop(); controller = null; },
   __test: { createProjectColors, automaticColor, conversationProject },
