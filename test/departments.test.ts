@@ -93,6 +93,35 @@ test("compact role projection, statuses, native navigation, full list, collapse 
   } finally { ui.stop(); f.dom.window.close(); }
 });
 
+test("compact workers remove native list padding and the whole pagination row until expanded", async () => {
+  const f = fixture();
+  const list = f.folder.querySelector('[role="list"]')!;
+  const wrapper = f.doc.createElement("div"), body = f.doc.createElement("div");
+  wrapper.style.paddingBottom = "8px";
+  body.dataset.appActionSidebarProjectListId = "local-folder";
+  list.replaceWith(wrapper);
+  wrapper.append(body);
+  body.append(list);
+  const pager = f.doc.createElement("div");
+  pager.dataset.sidebarProjectDropZone = "project-pagination";
+  pager.innerHTML = "<button>Show more</button>";
+  list.append(pager);
+  const ui = f.start();
+  try {
+    ui.update({version:1, pattern:"", projects:{[project]:{
+      [chat("director")]:role("Primary","A - Director"), [chat("engineering")]:role("Worker","S - Engineering"),
+    }}});
+    await f.frame();
+    assert.ok(wrapper.hasAttribute("data-departments-list-end"));
+    assert.ok(pager.hasAttribute("data-departments-hidden"));
+    f.folder.querySelector<HTMLButtonElement>(".departments-toggle")!.click();
+    await f.frame();
+    assert.equal(wrapper.hasAttribute("data-departments-list-end"), false);
+    assert.equal(wrapper.style.paddingBottom, "8px");
+    assert.equal(pager.hasAttribute("data-departments-hidden"), false);
+  } finally { ui.stop(); f.dom.window.close(); }
+});
+
 test("assignments use chat and project IDs from the row, via settings or the native context gesture", () => {
   const f = fixture(), ui = f.start();
   try {

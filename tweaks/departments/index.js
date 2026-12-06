@@ -11,6 +11,7 @@ const MODEL_PREFIX = "^[AS]\\s*-\\s*";
 
 const css = `
 [data-departments-hidden] { display: none !important; }
+[data-departments-list-end] { padding-block-end: 0 !important; }
 [data-departments-short] { font-size: 0 !important; }
 [data-departments-short] > * { display: none !important; }
 [data-departments-short]::after { content: attr(data-departments-short); font-size: var(--text-sm, .875rem); }
@@ -314,8 +315,18 @@ function createSidebar(api, doc, initial) {
         }
       }
       if (!full) {
-        for (const b of group.querySelectorAll("[data-app-action-sidebar-project-list-id] button")) {
-          if (!b.closest(ROW + "," + HEADER + "," + OWN + ",[role=menu]")) wanted.set(b, ["data-departments-hidden", ""]);
+        for (const list of group.querySelectorAll("[data-app-action-sidebar-project-list-id]")) {
+          if (list.closest(GROUP) !== group) continue;
+          // Codex pads the end of some native lists. The worker strip supplies
+          // the bottom spacing when it continues the list in compact view.
+          if (!folded && Object.values(roles).some(info => info.role === "Worker") && !list.parentElement.contains(header)) {
+            wanted.set(list.parentElement, ["data-departments-list-end", ""]);
+          }
+          for (const control of list.querySelectorAll('[data-sidebar-project-drop-zone="project-pagination"],button')) {
+            if (!control.closest(ROW + "," + HEADER + "," + OWN + ",[role=menu]")) {
+              wanted.set(control, ["data-departments-hidden", ""]);
+            }
+          }
         }
       }
       const keep = new Set();
