@@ -5,6 +5,8 @@ const HEADER = "[data-app-action-sidebar-project-row]";
 const GROUP = "[data-sidebar-project-container-id^='project:'][data-sidebar-project-kind]";
 const ROW = "[data-app-action-sidebar-thread-row]";
 const OWN = "[data-departments-ui]";
+const OPEN_MENU = '[role="menu"][data-state="open"]';
+const MORE = 'button[aria-haspopup="menu"]';
 const MODEL_PREFIX = "^[AS]\\s*-\\s*";
 
 const css = `
@@ -72,9 +74,7 @@ function createSidebar(api, doc, initial) {
   const marked = new Map();
   const sections = new Set();
   const renaming = new Set();
-  let contextTarget = null;
-  let contextTime = 0;
-  const menuEntries = new Set();
+  let gesture = null;
   let settingsRows = new Map();
   let settingsSignature;
   const short = title => pattern ? title.replace(pattern, "").trim() || title : title;
@@ -107,42 +107,75 @@ function createSidebar(api, doc, initial) {
   }
   // The host extends the stock system context menu. Synthetic buttons have no
   // stock chat menu, so open the role picker directly for those buttons.
-  function context(event) {
-    const target = targetAt(event.target);
-    if (target && event.target.closest("[data-departments-chat]")) {
+  function menuGesture(event) {
+    const el = event.target;
+    if (!el.closest) { disarm(); return; }
+    const more = el.closest(MORE);
+    const keyboard = event.type === "keydown";
+    if (el.closest('[role="menu"]')) {
+      if (keyboard && event.key === "Escape" && gesture?.menu === el.closest('[role="menu"]')) disarm();
+      return;
+    }
+    const contextKey = keyboard && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"));
+    const opens = event.type === "contextmenu" || contextKey ||
+      (more && (keyboard ? ["Enter", " ", "ArrowDown", "ArrowUp"].includes(event.key) : event.button === 0));
+    const target = opens && targetAt(el);
+    if (!target) { disarm(); return; }
+    if (el.closest("[data-departments-chat]")) {
       event.preventDefault();
       event.stopPropagation();
       void invoke("choose", target);
-    } else if (target) {
-      contextTarget = target;
-      contextTime = Date.now();
-      api.ipc.send("context", { target, x: event.clientX, y: event.clientY });
-    } else disarm();
+      return;
+    }
+    // Click follows pointerdown for More, and a contextmenu event can follow
+    // the keyboard gesture. Keep the menu that the first event already opened.
+    if (!gesture || gesture.origin !== (more || el) || event.type === "pointerdown" || event.type === "keydown") {
+      disarm();
+      gesture = { target, origin: more || el, prior: new Set(doc.querySelectorAll(OPEN_MENU)), menu: null, item: null };
+    }
+    const bounds = (more || el).getBoundingClientRect();
+    const pointer = !keyboard && (event.clientX || event.clientY);
+    api.ipc.send("context", { target, x: pointer ? event.clientX : bounds.left, y: pointer ? event.clientY : bounds.bottom });
   }
   function disarm() {
-    if (!contextTarget) return;
-    contextTarget = null;
+    if (!gesture) return;
+    gesture.item?.remove();
+    gesture = null;
     api.ipc.send("context", null);
   }
-  function extendPageMenu(menu) {
-    if (!contextTarget || Date.now() - contextTime > 3000 || menu.closest(OWN) || menu.querySelector(OWN)) return;
-    const target = contextTarget;
-    const item = button(doc, "", "Department role");
-    item.textContent = "Department role…";
-    item.dataset.departmentsUi = "";
-    item.setAttribute("role", "menuitem");
-    item.className = "flex w-full items-center rounded px-2 py-1 text-start";
-    item.onclick = () => {
-      menu.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-      void invoke("choose", target);
-    };
-    for (const old of menuEntries) if (!old.isConnected) menuEntries.delete(old);
-    menuEntries.add(item);
-    menu.append(item);
-    disarm();
+  function extendPageMenu() {
+    if (!gesture) return;
+    const { prior, target } = gesture;
+    let menu = gesture.menu;
+    if (!menu?.isConnected || !menu.matches(OPEN_MENU)) {
+      menu = [...doc.querySelectorAll(OPEN_MENU)].find(m => !prior.has(m) && !m.closest(OWN) &&
+        !m.parentElement?.closest('[role="menu"]'));
+      if (!menu) return;
+      gesture.menu = menu;
+      api.ipc.send("context", null);
+    }
+    // Codex can replace the loading items, or the whole popover, after it
+    // resolves chat actions. Reuse the same action for this opening.
+    if (menu.contains(gesture.item)) return;
+    const stock = [...menu.querySelectorAll('[role="menuitem"]')].find(i => i.closest('[role="menu"]') === menu);
+    if (!stock) return;
+    if (!gesture.item) {
+      const item = button(doc, stock.className, "Department role");
+      item.textContent = "Department role…";
+      item.dataset.departmentsUi = "";
+      item.setAttribute("role", "menuitem");
+      item.onclick = () => {
+        const owner = item.closest('[role="menu"]');
+        owner?.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        disarm();
+        void invoke("choose", target);
+      };
+      gesture.item = item;
+    }
+    stock.after(gesture.item);
   }
-  doc.addEventListener("contextmenu", context, true);
-  doc.addEventListener("pointerdown", disarm, true);
+  const menuEvents = ["contextmenu", "pointerdown", "click", "keydown"];
+  for (const type of menuEvents) doc.addEventListener(type, menuGesture, true);
 
   function makePanel(group, header, project) {
     const toggle = button(doc, "departments-toggle", "Show all chats");
@@ -279,9 +312,11 @@ function createSidebar(api, doc, initial) {
   }
   function schedule() { if (!stopped && frame === null) frame = win.requestAnimationFrame(render); }
   const observer = new win.MutationObserver(records => {
-    if (contextTarget && Date.now() - contextTime < 3000) {
-      for (const menu of doc.querySelectorAll('[role="menu"][data-state="open"]')) extendPageMenu(menu);
-    }
+    if (gesture?.menu && (!gesture.menu.isConnected || !gesture.menu.matches(OPEN_MENU))) {
+      extendPageMenu();
+      if (!gesture.menu.isConnected || !gesture.menu.matches(OPEN_MENU)) disarm();
+    } else if (gesture && records.some(r => r.target.closest?.('[role="menu"]') ||
+      [...r.addedNodes].some(n => n.nodeType === 1 && (n.matches(OPEN_MENU) || n.querySelector(OPEN_MENU))))) extendPageMenu();
     for (const record of records) {
       if (record.target.closest?.(OWN)) continue;
       if (record.type === "attributes" && record.target.closest(SIDEBAR)) { schedule(); break; }
@@ -291,7 +326,7 @@ function createSidebar(api, doc, initial) {
   });
   observer.observe(doc.body, { childList:true, subtree:true, attributes:true, attributeFilter:[
     "data-app-action-sidebar-project-id","data-app-action-sidebar-project-collapsed","data-sidebar-project-container-id",
-    "data-app-action-sidebar-thread-id","data-app-action-sidebar-thread-title","data-app-action-sidebar-thread-active","data-sidebar-indicator",
+    "data-app-action-sidebar-thread-id","data-app-action-sidebar-thread-title","data-app-action-sidebar-thread-active","data-sidebar-indicator","data-state",
   ] });
 
   const settings = api.settings.register({ id:"departments", title:"Departments", render(root) {
@@ -313,11 +348,10 @@ function createSidebar(api, doc, initial) {
       stopped = true;
       observer.disconnect();
       if (frame !== null) win.cancelAnimationFrame(frame);
-      doc.removeEventListener("contextmenu", context, true);
-      doc.removeEventListener("pointerdown", disarm, true);
+      for (const type of menuEvents) doc.removeEventListener(type, menuGesture, true);
+      disarm();
       for (const [node, attr] of marked) node.removeAttribute(attr);
       for (const view of panels.values()) removePanel(view);
-      for (const item of menuEntries) item.remove();
       settings.unregister(); style.remove(); sections.clear();
     },
   };

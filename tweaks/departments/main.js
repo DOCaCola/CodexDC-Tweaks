@@ -106,7 +106,7 @@ function start(api) {
     });
   }
   function arm(event, request) {
-    if (request && isPage(event.sender)) pending.set(event.sender, { ...request, time: Date.now() });
+    if (request && isPage(event.sender)) pending.set(event.sender, request);
     else pending.delete(event.sender);
   }
   ipcMain.on(prefix + "context", arm);
@@ -119,7 +119,7 @@ function start(api) {
     if (request) {
       pending.delete(wc);
       const zoom = wc.getZoomFactor();
-      if (Date.now() - request.time < 3000 && Math.abs(request.x * zoom - options.x) <= 2 && Math.abs(request.y * zoom - options.y) <= 2) {
+      if (Math.abs(request.x * zoom - options.x) <= 2 && Math.abs(request.y * zoom - options.y) <= 2) {
         const { target } = request;
         this.append(new MenuItem({ type: "separator" }));
         this.append(new MenuItem({ label: "Department role", submenu: choices(wc, target) }));

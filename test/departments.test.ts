@@ -109,6 +109,57 @@ test("assignments use chat and project IDs from the row, via settings or the nat
   } finally { ui.stop(); f.dom.window.close(); }
 });
 
+test("the chat role follows a delayed or rebuilt menu and stays scoped to the opening chat", async () => {
+  const f = fixture(), ui = f.start();
+  const { document, MouseEvent, KeyboardEvent } = f.dom.window;
+  const wait = () => new Promise(resolve => setImmediate(resolve));
+  function stockMenu(state = "open") {
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    menu.dataset.state = state;
+    menu.innerHTML = '<div role="menuitem">Rename</div>';
+    document.body.append(menu);
+    return menu;
+  }
+  const item = (menu: Element) => menu.querySelector<HTMLButtonElement>("[data-departments-ui]");
+  try {
+    const unrelated = stockMenu();
+    f.primary.dispatchEvent(new MouseEvent("contextmenu", { bubbles:true, clientX:5, clientY:8 }));
+    const menu = stockMenu("closed");
+    await wait();
+    assert.equal(item(unrelated), null);
+    assert.equal(item(menu), null);
+    menu.dataset.state = "open";
+    await wait();
+    assert.ok(item(menu));
+    menu.replaceChildren(menu.firstElementChild!);
+    await wait();
+    assert.ok(item(menu));
+    const replacement = stockMenu();
+    menu.remove();
+    await wait();
+    assert.equal(replacement.querySelectorAll("[data-departments-ui]").length, 1);
+    item(replacement)!.click();
+    assert.deepEqual(f.calls.pop(), ["choose", { project, chat:chat("director"), title:"A - Director" }]);
+    replacement.remove();
+    const more = document.createElement("button");
+    more.setAttribute("aria-haspopup", "menu");
+    f.worker.append(more);
+    for (const event of [new MouseEvent("click", {bubbles:true}), new KeyboardEvent("keydown", {bubbles:true, key:"Enter"})]) {
+      more.dispatchEvent(event);
+      const actions = stockMenu();
+      await wait();
+      item(actions)!.click();
+      assert.deepEqual(f.calls.pop(), ["choose", { project, chat:chat("engineering"), title:"S - Engineering" }]);
+      actions.remove();
+    }
+    document.body.dispatchEvent(new MouseEvent("pointerdown", {bubbles:true}));
+    const other = stockMenu();
+    await wait();
+    assert.equal(item(other), null);
+  } finally { ui.stop(); f.dom.window.close(); }
+});
+
 test("native menu keeps stock actions, roles survive restart, and navigation works beyond the visible page", async () => {
   const file = require.resolve("../tweaks/departments/main.js");
   const data = new Map(), handlers = new Map(), listeners = new Map(), messages: any[] = [];
