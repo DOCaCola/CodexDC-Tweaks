@@ -305,10 +305,11 @@ test("the popover leads with the pool serving the chat's model and replaces the 
     assert.match(chat, /Claude · this chat/);
     assert.match(chat, /Running low/);
     assert.match(chat, /Empty around/);
+    const dollars = new dom.window.Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
     const pools = [...popover.querySelectorAll(".codexlb-pool")].map((line) => line.textContent);
     assert.equal(pools.length, 2);
     assert.match(pools[0]!, /^ChatGPT33%Weekly · 1 of 3 accounts ready · Back to 80% at /);
-    assert.match(pools[1]!, /^OpenRouter\$5\.74Credits · \$4\.26 of \$10\.00 spent/);
+    assert.equal(pools[1], `OpenRouter${dollars.format(5.74)}Credits · ${dollars.format(4.26)} of ${dollars.format(10)} spent`);
     const events = [...popover.querySelectorAll(".codexlb-events li > span:last-child")].map((item) => item.textContent);
     assert.deepEqual(events, [
       "Claude 5-hour refills",
@@ -316,7 +317,8 @@ test("the popover leads with the pool serving the chat's model and replaces the 
       "ChatGPT weekly back to 80%",
       "Claude weekly refills",
     ]);
-    assert.match(popover.querySelector(".codexlb-foot")!.textContent!, /Today 3,673 requests · \$326\.40 est\./);
+    const requests = new dom.window.Intl.NumberFormat().format(3673);
+    assert.equal(popover.querySelector(".codexlb-foot-text")!.textContent, `Today ${requests} requests · ${dollars.format(326.4)} est.`);
 
     (popover.querySelector("[data-dashboard]") as HTMLElement).click();
     assert.deepEqual(JSON.parse(JSON.stringify(await controller.next())), { type: "dashboard", url: "https://lb.example/" });
