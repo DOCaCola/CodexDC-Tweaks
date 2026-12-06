@@ -5,8 +5,9 @@ You can also assign roles in **Settings → Departments** with the project expan
 All chats start as **None**. The first Primary or Worker assignment enables that
 project's compact view. Removing its last assignment restores its ordinary list.
 
-Primary chats keep their full rows. Workers appear below them as clickable tiles
-with title tooltips and accessible names. Tiles show working and error indicators
+Primary chats keep their full rows. Worker tiles start below the primary chat
+titles at the same indent. Hover or keyboard-focus a tile to reveal its name
+inside the tile. Tiles show working and error indicators
 when Codex supplies the chat's current sidebar status. They omit unread and
 input-request badges. Assigning a role changes presentation only.
 

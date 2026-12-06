@@ -19,17 +19,28 @@ const css = `
 .departments-toggle:focus-visible { opacity:1; }
 @media (hover:none) { .departments-toggle { opacity:1; } }
 .departments-toggle:hover, .departments-fallback:hover { background:var(--color-secondary-ghost-hover, #8882); }
-.departments-panel { display:flex; flex-direction:column; gap:2px; padding-inline:var(--padding-row-x,8px); }
-.departments-workers { display:flex; align-items:center; flex-wrap:wrap; gap:4px; padding:2px 0 4px; }
+.departments-panel { display:flex; flex-direction:column; gap:2px; min-inline-size:0;
+  /* Match the native chat's cell padding, status column (w-4) and title gap (gap-2). */
+  padding-inline:calc(var(--padding-row-cell-x,var(--padding-row-x,8px)) + 6 * var(--spacing,.25rem)) var(--padding-row-x,8px); }
+.departments-workers { display:flex; align-items:center; flex-wrap:wrap; gap:4px; padding-block:2px 6px; container-type:inline-size; }
 .departments-workers:empty { display:none; }
-.departments-worker { position:relative; display:inline-grid; place-items:center; width:22px; height:20px; border-radius:5px;
+.departments-slot { display:flex; flex:0 0 20px; min-inline-size:0; max-inline-size:max-content; }
+.departments-slot:is(:hover,:focus-within) { flex-grow:1; }
+.departments-slot[data-expand-back] { justify-content:flex-end; flex-grow:0; }
+.departments-worker { position:relative; display:inline-flex; flex:none; align-items:center; justify-content:center;
+  box-sizing:border-box; inline-size:20px; block-size:20px; border-radius:5px;
   color:var(--codexdc-project-accent,currentColor); background:color-mix(in srgb,currentColor 16%,transparent); }
 .departments-worker > span:first-child { display:none; }
-.departments-worker:focus-visible::after { content:attr(aria-label); position:absolute; z-index:2; bottom:100%; left:0;
-  white-space:nowrap; border-radius:4px; padding:2px 6px; background:var(--color-surface-elevated,#242424); color:var(--color-text,#fff); }
-.departments-worker:hover, .departments-worker[aria-current="page"] { background:color-mix(in srgb,currentColor 30%,transparent); }
+.departments-worker:is(:hover,:focus-visible) { z-index:1; inline-size:max-content; min-inline-size:20px;
+  max-inline-size:var(--departments-label-room,100cqi); padding-inline:6px; gap:4px;
+  background:color-mix(in srgb,var(--codexdc-project-accent,currentColor) 22%,var(--color-surface-elevated,#252525)); }
+.departments-worker:is(:hover,:focus-visible) > span:first-child { display:block; font-size:.75rem; line-height:1;
+  color:var(--color-text,inherit); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.departments-worker .departments-status { flex:none; }
+.departments-worker .departments-status[data-state=""] { display:none; }
+.departments-worker[aria-current="page"]:not(:hover,:focus-visible) { background:color-mix(in srgb,currentColor 30%,transparent); }
 .departments-fallback { display:flex; align-items:center; gap:6px; height:var(--height-token-row,28px);
-  min-width:0; text-align:start; border-radius:5px; padding-inline:var(--padding-row-x,8px); font:inherit; }
+  min-width:0; text-align:start; border-radius:5px; font:inherit; }
 .departments-fallback > span:first-child { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; flex:1; }
 [data-departments-ui] button:focus-visible, .departments-toggle:focus-visible { outline:2px solid currentColor; outline-offset:-2px; }
 .departments-status[data-state="working"] { width:11px; height:11px; border:1.5px solid currentColor; border-right-color:transparent;
@@ -206,6 +217,23 @@ function createSidebar(api, doc, initial) {
     panel.append(workers);
     return { header, toggle, panel, workers, buttons: new Map() };
   }
+  function fitWorker(event) {
+    const node = event.currentTarget, slot = node.parentElement;
+    if (!slot?.classList.contains("departments-slot")) return;
+    const strip = slot.parentElement.getBoundingClientRect(), box = slot.getBoundingClientRect();
+    if (!strip.width) return;
+    const rtl = win.getComputedStyle(slot).direction === "rtl";
+    const forward = rtl ? box.right - strip.left : strip.right - box.left;
+    const square = node.getBoundingClientRect().height;
+    const back = square + (rtl ? strip.right - box.right : box.left - strip.left);
+    // Keep the square under the pointer even at the end of a packed line.
+    const labelWidth = node.firstChild.scrollWidth + node.lastChild.offsetWidth + 12 +
+      (node.lastChild.offsetWidth ? 4 : 0);
+    const zoom = node.currentCSSZoom || 1;
+    const reverse = labelWidth * zoom > forward && back > forward;
+    slot.toggleAttribute("data-expand-back", reverse);
+    node.style.setProperty("--departments-label-room", (100 * (reverse ? back : forward) / strip.width) + "cqi");
+  }
   function proxy(view, project, chat, info, tile, live) {
     const label = short(live?.dataset.appActionSidebarThreadTitle || info.title);
     let node = view.buttons.get(chat);
@@ -214,15 +242,18 @@ function createSidebar(api, doc, initial) {
       node.dataset.departmentsChat = chat;
       node.append(doc.createElement("span"), doc.createElement("span"));
       node.lastChild.className = "departments-status";
+      node.addEventListener("pointerenter", fitWorker);
+      node.addEventListener("focus", fitWorker);
       node.addEventListener("click", e => { e.stopPropagation(); open(project, chat); });
       view.buttons.set(chat, node);
     }
     const indicator = live?.dataset.sidebarIndicator;
     const status = indicator === "working" || indicator === "error" ? indicator : "";
-    const tooltip = status ? label + (status === "working" ? " · Working" : " · Error") : label;
-    if (node.title !== tooltip) { node.title = tooltip; node.setAttribute("aria-label", tooltip); }
-    const text = tile ? "" : label;
-    if (node.firstChild.textContent !== text) node.firstChild.textContent = text;
+    const accessibleName = status ? label + (status === "working" ? " · Working" : " · Error") : label;
+    if (node.getAttribute("aria-label") !== accessibleName) node.setAttribute("aria-label", accessibleName);
+    if (tile) node.removeAttribute("title");
+    else node.title = accessibleName;
+    if (node.firstChild.textContent !== label) node.firstChild.textContent = label;
     if (node.lastChild.dataset.state !== status) {
       node.lastChild.dataset.state = status;
       node.lastChild.textContent = status === "error" ? "!" : "";
@@ -230,8 +261,16 @@ function createSidebar(api, doc, initial) {
     if (live?.dataset.appActionSidebarThreadActive === "true") node.setAttribute("aria-current", "page");
     else node.removeAttribute("aria-current");
     node.className = tile ? "departments-worker" : "departments-fallback";
-    if (tile && node.parentElement !== view.workers) view.workers.append(node);
-    if (!tile && node.parentElement !== view.panel) view.panel.insertBefore(node, view.workers);
+    if (tile && node.parentElement?.parentElement !== view.workers) {
+      const slot = doc.createElement("div");
+      slot.className = "departments-slot";
+      view.workers.append(slot);
+      slot.append(node);
+    }
+    if (!tile && node.parentElement !== view.panel) {
+      if (node.parentElement?.parentElement === view.workers) node.parentElement.remove();
+      view.panel.insertBefore(node, view.workers);
+    }
   }
   function removePanel(view) { view.toggle.remove(); view.panel.remove(); }
   function render() {
@@ -294,7 +333,10 @@ function createSidebar(api, doc, initial) {
           proxy(view, project, chat, info, tile, current || live.get(chat));
         }
       }
-      for (const [chat, node] of view.buttons) if (!keep.has(chat)) { node.remove(); view.buttons.delete(chat); }
+      for (const [chat, node] of view.buttons) if (!keep.has(chat)) {
+        (node.parentElement?.parentElement === view.workers ? node.parentElement : node).remove();
+        view.buttons.delete(chat);
+      }
       if (keep.size) { if (view.panel.parentElement !== group) group.append(view.panel); }
       else view.panel.remove();
     }

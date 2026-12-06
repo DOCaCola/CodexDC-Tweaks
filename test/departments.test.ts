@@ -59,7 +59,9 @@ test("compact role projection, statuses, native navigation, full list, collapse 
     f.worker.dataset.sidebarIndicator = "working";
     await f.frame();
     const tile = f.folder.querySelector<HTMLButtonElement>(".departments-worker")!;
-    assert.equal(tile.title, "Engineering · Working");
+    assert.equal(tile.hasAttribute("title"), false);
+    assert.equal(tile.firstElementChild?.textContent, "Engineering");
+    assert.equal(tile.getAttribute("aria-label"), "Engineering · Working");
     assert.equal(f.primary.querySelector("[data-thread-title]")?.getAttribute("data-departments-short"), "Director");
     assert.ok(f.none.parentElement!.hasAttribute("data-departments-hidden"));
     assert.ok(f.worker.parentElement!.hasAttribute("data-departments-hidden"));
@@ -75,7 +77,7 @@ test("compact role projection, statuses, native navigation, full list, collapse 
     for (const [indicator, expected] of [["error","Engineering · Error"],["unread","Engineering"],["needsInput","Engineering"]]) {
       f.worker.dataset.sidebarIndicator = indicator;
       await new Promise(resolve => setTimeout(resolve, 30));
-      assert.equal(tile.title, expected);
+      assert.equal(tile.getAttribute("aria-label"), expected);
     }
     const toggle = f.folder.querySelector<HTMLButtonElement>(".departments-toggle")!;
     toggle.click(); await f.frame();
