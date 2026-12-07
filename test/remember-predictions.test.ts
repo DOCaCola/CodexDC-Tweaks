@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { runInNewContext } from "node:vm";
 import test from "node:test";
 import { QueryCache, QueryClient, QueryObserver, skipToken } from "@tanstack/query-core";
 import { JSDOM } from "jsdom";
 
 const require = createRequire(import.meta.url);
 const { rememberPredictions } = require("../tweaks/remember-predictions/cache.js");
+const { configure } = require("../tweaks/remember-predictions/index.js");
 const key = ["cumberbatch", "account", "user", { hostId: "local", threadId: "director", latestTurnId: "turn1" }];
 const prediction = { text: "Try the preview", sourceTurnId: "turn1", requestedAt: "2026-12-01T10:00:00Z", responseId: "response" };
 const options = { queryKey: key, staleTime: Infinity, queryFn: async () => null };
@@ -20,6 +22,61 @@ function install() {
     close() { stop(); window.close(); },
   };
 }
+
+test("cold startup restores the first prediction when the cache chunk registers after DOM ready", async t => {
+  const window = new JSDOM("", {url:"https://app.example"}).window;
+  t.after(() => window.close());
+  const storage = window.localStorage;
+  const stop = rememberPredictions(QueryCache, storage);
+  try { new QueryClient().setQueryData(key, prediction); } finally { stop(); }
+
+  class ComposerCache extends QueryCache {}
+  const original = ComposerCache.prototype.build;
+  // Match the minified TanStack factory events used for module discovery.
+  const factory = runInNewContext('(mod) => { const query = {queryHash:"fixture"}; const events = [{type:"added",query:query},{type:"removed",query:query}]; mod.exports.Cache = ComposerCache; }', { ComposerCache });
+  const factories: Record<string, Function> = {};
+  const runtime = Object.assign(() => assert.fail("Unexpected module execution"), {
+    m:factories, c:{} as Record<string, {exports:Record<string, unknown>}>,
+  });
+  const run = runInNewContext("(" + configure + ")", {
+    location:{href:"app://-/index.html"}, document:{querySelectorAll:()=>[{src:"app://-/runtime.js"}]}, localStorage:storage,
+  });
+  const toggle = (enabled:boolean) => run(enabled, rememberPredictions, async () => ({__webpack_require__:runtime}));
+
+  // Disabling while waiting must also cancel installation in a later chunk.
+  assert.equal(await toggle(true), "waiting");
+  await toggle(false);
+  assert.equal(runtime.m, factories);
+  assert.equal(await toggle(true), "waiting");
+  runtime.m.unrelated = () => {};
+  runtime.m.cache = factory;
+  assert.equal(runtime.m, factories);
+  assert.notEqual(factories.cache, factory);
+  await toggle(false);
+  assert.equal(factories.cache, factory);
+
+  // Re-enabling between registration and execution must also be reversible.
+  assert.equal(await toggle(true), "waiting");
+  assert.notEqual(factories.cache, factory);
+  await toggle(false);
+  assert.equal(factories.cache, factory);
+
+  // Cold boot: registration and the composer's first require run in one tick.
+  delete factories.cache;
+  assert.equal(await toggle(true), "waiting");
+  runtime.m.cache = factory;
+  const mod = runtime.c.cache = {exports:{}};
+  factories.cache(mod);
+  try {
+    assert.equal(factories.cache, factory);
+    const client = new QueryClient({queryCache:new ComposerCache()});
+    const data = await client.fetchQuery({...options, queryFn:async () => assert.fail("unexpected fetch")});
+    assert.deepEqual(data, prediction);
+  } finally { await toggle(false); }
+  assert.equal(ComposerCache.prototype.build, original);
+  assert.equal(await toggle(true), "installed");
+  await toggle(false);
+});
 
 test("the first composer observer after restart sees the exact live suggestion without fetching", t => {
   const app = install();
