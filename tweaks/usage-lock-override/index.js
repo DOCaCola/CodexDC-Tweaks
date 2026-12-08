@@ -3,7 +3,9 @@
 const { randomUUID } = require("node:crypto");
 const { configureUsageLocks } = require("./usage-locks.js");
 const { findUsageModules } = require("./usage-modules.js");
+const { configureUsageResetNotice } = require("./usage-reset-notice.js");
 
+const NOTICE_KEY = "__codexdcUsageResetNotice__";
 const STATE_KEY = "__codexdcUsageLockOverride__";
 const QUEUE_KEY = Symbol.for("codexdc.usage-lock-override.queues");
 
@@ -21,6 +23,14 @@ function createController(host, log, queues) {
   function enqueue(contents, enabled) {
     const previous = queues.get(contents) ?? Promise.resolve();
     const next = previous.catch(() => {}).then(async () => {
+      if (contents.isDestroyed() || !isAppPage(contents.getURL()) || (enabled && !active)) return;
+      const noticeArgs = JSON.stringify({ key: NOTICE_KEY, owner, enabled });
+      try {
+        const status = await contents.executeJavaScript(`(${configureUsageResetNotice})(${noticeArgs})`);
+        if (enabled && status === "active") log.info("Usage reset notice suppression active", { window: contents.id });
+      } catch (error) {
+        if (!contents.isDestroyed()) log.error("Usage reset notice suppression failed", error);
+      }
       if (contents.isDestroyed() || !isAppPage(contents.getURL()) || (enabled && !active)) return;
       const args = JSON.stringify({ key: STATE_KEY, owner, enabled });
       const result = await contents.executeJavaScript(`(${configureUsageLocks})(${args}, ${findUsageModules})`);

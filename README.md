@@ -20,7 +20,8 @@ and Work usage lock on chat input, and suppresses the usage-exhaustion notice an
 automatic reset offer. It also hides sidebar usage-remaining, reset-time, credit,
 and upgrade warning cards, and replaces the navigation rail's out-of-usage
 indicator with the neutral usage gauge while keeping the remaining quota and
-credit details in its menu. Switching it off restores the original behavior.
+credit details in its menu. It also hides the full English “You’re out of usage
+until…” banner. Switching it off restores the original behavior.
 It applies to open and newly opened app windows without restarting the backend.
 Provider usage limits still apply.
 

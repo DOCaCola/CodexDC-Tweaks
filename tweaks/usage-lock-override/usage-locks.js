@@ -135,16 +135,23 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
     const originalResolve = selector.resolve;
     const atoms = index === 0 ? usageAtoms : presentationAtoms;
     const transform = index === 0 ? () => false : suppressUsageNotices();
-    function resolve(node, chain) {
-      const atom = Reflect.apply(originalResolve, this, [node, chain]);
-      if (!stopped) patchAtom(atom, chain.get(selector.scope.id).store, atoms, transform);
-      return atom;
+    function patchBindingInNode(atom, node) {
+      if (atom) patchAtom(atom, node.store, atoms, transform);
+    }
+    function resolve(node, chain, ...args) {
+      const binding = Reflect.apply(originalResolve, this, [node, chain, ...args]);
+      if (!stopped) {
+        let scopeNode = node;
+        while (scopeNode && scopeNode.token !== selector.scope) scopeNode = scopeNode.parent;
+        patchBindingInNode(binding, scopeNode ?? chain.get(selector.scope.id));
+      }
+      return binding;
     }
     selector.resolve = resolve;
     resolvers.set(selector, () => {
       if (selector.resolve === resolve) selector.resolve = originalResolve;
     });
-    selectors.push(selector);
+    selectors.push({ selector, patchBindingInNode });
   }
 
   // Codex loads usage modules lazily. Inspect each module once after the app
@@ -183,9 +190,13 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
         visited.add(fiber);
         const chain = fiber.memoizedProps?.value;
         if (!(chain instanceof Map)) continue;
-        for (const selector of selectors) {
+        for (const { selector, patchBindingInNode } of selectors) {
           const node = chain.get(selector.scope.id);
-          if (node) selector.resolve(node, chain);
+          // New React scope providers also carry an outer map of scope IDs to
+          // React context handles. Only the inner map contains concrete nodes.
+          if (node?.token !== selector.scope) continue;
+          const bindings = selector.cache === "signal" ? node.signalBindings : node.cachedBindings;
+          patchBindingInNode(bindings?.get(selector), node);
         }
       }
     }
@@ -299,7 +310,7 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
   } catch (error) {
     state.stop();
     delete globalThis[key];
-    throw error;
+    throw new Error(error.stack ?? String(error));
   }
   timer = setInterval(() => {
     try {

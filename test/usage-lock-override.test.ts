@@ -104,6 +104,9 @@ function page(client?: ReturnType<typeof featureClient>["client"], url = "app://
   let nextTimer = 0;
   const errors: unknown[][] = [];
   const scripts = [{ src: "app://-/assets/782259.vendor.js" }, { src: runtimeUrl }];
+  // Current Codex places the React context registry above the concrete store
+  // chain. Both maps use the same scope ID.
+  const contextRegistry = new Map([[usage.selector.scope.id, { displayName: "AppScope" }]]);
   const context = createContext({
     Map,
     Set,
@@ -111,6 +114,7 @@ function page(client?: ReturnType<typeof featureClient>["client"], url = "app://
     document: {
       querySelectorAll: (selector: string) => (assert.equal(selector, "script[type=module][src]"), scripts),
       body: { querySelectorAll: () => [
+        { __reactFiber$registry: { memoizedProps: { value: contextRegistry } } },
         { __reactFiber$test: { memoizedProps: { value: usage.chain } } },
       ] },
     },
@@ -508,7 +512,13 @@ class Contents extends EventEmitter {
   constructor(readonly page: ReturnType<typeof page>) { super(); }
   getURL() { return this.page.context.location.href; }
   isDestroyed() { return this.destroyed; }
+  noticeActive = false;
   async executeJavaScript(source: string) {
+    if (source.startsWith("(function configureUsageResetNotice")) {
+      const args = JSON.parse(/\)\((\{[^{}]*\})\)$/.exec(source)![1]);
+      this.noticeActive = args.enabled;
+      return this.noticeActive ? "active" : "stopped";
+    }
     assert.match(source, /, function findUsageModules\(modules\)/);
     return this.page.configureArgs(JSON.parse(/\)\((\{[^{}]*\}), function findUsageModules/.exec(source)![1]));
   }
@@ -525,7 +535,9 @@ test("host lifecycle covers existing/new app windows, navigation and stop/start 
   const old = createController(host, log, queues);
   await queues.get(first);
   assert.equal(first.page.timers.size, 1);
+  assert.equal(first.noticeActive, true);
   assert.equal(browser.page.timers.size, 0);
+  assert.equal(browser.noticeActive, false);
   const added = new Contents(page(featureClient().client, "app://-/detached-window.html?initialRoute=x"));
   app.emit("web-contents-created", {}, added);
   added.emit("dom-ready");
@@ -540,6 +552,8 @@ test("host lifecycle covers existing/new app windows, navigation and stop/start 
   assert.equal(first.listenerCount("dom-ready"), 1);
   await next.stop();
   assert.equal(first.page.timers.size, 0);
+  assert.equal(first.noticeActive, false);
+  assert.equal(added.noticeActive, false);
   assert.equal(app.listenerCount("web-contents-created"), 0);
   assert.equal(first.listenerCount("dom-ready"), 0);
   assert.deepEqual(errors, []);
