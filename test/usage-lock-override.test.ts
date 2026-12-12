@@ -121,6 +121,7 @@ function page(client?: ReturnType<typeof featureClient>["client"], url = "app://
     __loadModule: async (src: string) => (src === runtimeUrl ? { __webpack_require__: modules.runtime } : {}),
     __STATSIG__: { instances: client ? { local: client } : {}, firstInstance: client },
     console: { info() {}, error: (...args: unknown[]) => errors.push(args) },
+    queueMicrotask,
     setInterval(fn: () => void) { timers.set(++nextTimer, fn); return nextTimer; },
     clearInterval(id: number) { timers.delete(id); },
   });
@@ -297,6 +298,105 @@ test("suppresses upsells in newly resolved app scopes and restores them on stop"
   assert.equal(next.store.get(next.presentation).data.rate_limit_upsell, undefined);
   await p.configure(false);
   assert.equal(next.store.get(next.presentation), next.store.get(next.rawUsage));
+});
+
+function signalGraph() {
+  const store = createStore();
+  const brand = Symbol.for("octane.signal-handle");
+  let read = store.get;
+  return {
+    batch: (apply: () => void) => apply(),
+    signal$<T>(_key: null, initial: T) {
+      const source = atom(initial);
+      return { get: () => read(source), set: (value: T) => store.set(source, value) };
+    },
+    derived$<T>(_key: null, getter: () => T) {
+      const revision = atom(0);
+      const data = atom(get => {
+        get(revision);
+        const previous = read;
+        read = get;
+        try { return signal.getter(); }
+        finally { read = previous; }
+      });
+      const signal = {
+        [brand]: true, kind: "derived", flags: 16, getter,
+        get: () => read(data),
+        latest() {
+          if (signal.flags & 16) {
+            signal.flags &= ~16;
+            store.set(revision, store.get(revision) + 1);
+          }
+          return store.get(data);
+        },
+        subscribe: (listener: () => void) => store.sub(data, listener),
+      };
+      return signal;
+    },
+  };
+}
+
+test("updates mounted signal readers and keeps the query snapshot contract", async () => {
+  const p = page(featureClient().client);
+  const graph = signalGraph();
+  const exhausted = graph.signal$(null, true);
+  const inputLock = graph.derived$(null, () => exhausted.get());
+  const raw = graph.signal$(null, usageResult());
+  const usageSignal = graph.derived$(null, () => raw.get());
+  const inputGetter = inputLock.getter;
+  const usageGetter = usageSignal.getter;
+  Object.assign(p.usage.node, { graph });
+  p.usage.node.cachedBindings.set(p.usage.selector, inputLock as never);
+  p.usage.node.cachedBindings.set(p.usage.presentationSelector, usageSignal as never);
+  const views = new WeakSet();
+  p.modules.load("query-snapshots", "createSnapshotView recordDerivedQueryResult", {
+    n: {
+      recordDerivedQueryResult() {},
+      createSnapshotView(original: object, changes: object) {
+        const result = { ...original, ...changes };
+        views.add(result);
+        return result;
+      },
+    },
+  });
+  const inputStates: boolean[] = [];
+  const inputListener = inputLock.subscribe(() => inputStates.push(inputLock.get()));
+  const presentations: unknown[] = [];
+  const usageListener = usageSignal.subscribe(() => presentations.push(usageSignal.get()));
+  assert.equal(inputLock.latest(), true);
+  assert.equal(usageSignal.latest(), raw.get());
+  assert.equal((await p.configure()).status, "active");
+  assert.deepEqual(inputStates, [false]);
+  assert.equal(usageSignal.get().data.rate_limit_upsell, undefined);
+  assert.equal(views.has(presentations.at(-1) as object), true);
+  assert.equal(usageSignal.get().refetch, raw.get().refetch);
+  assert.equal(exhausted.get(), true);
+  raw.set({ ...usageResult(), isFetching: true });
+  assert.equal(usageSignal.get().isFetching, true);
+  assert.equal(usageSignal.get().data.rate_limit_upsell, undefined);
+  await p.configure(false);
+  assert.deepEqual(inputStates, [false, true]);
+  assert.equal(inputLock.getter, inputGetter);
+  assert.equal(usageSignal.getter, usageGetter);
+  assert.equal(usageSignal.get(), raw.get());
+  inputListener();
+  usageListener();
+});
+
+test("an unsupported lazy binding leaves the app's resolver usable and restores the tweak", async () => {
+  const client = featureClient();
+  const p = page(client.client);
+  await p.configure();
+  const next = usageScope();
+  const selector = p.usage.selector;
+  const binding = { [Symbol.for("octane.signal-handle")]: true, kind: "unknown" };
+  next.node.cachedBindings.set(selector, binding as never);
+  assert.equal(selector.resolve(next.node, new Map([[selector.scope.id, next.node]])), binding);
+  await Promise.resolve();
+  assert.equal((await p.configure()).status, "failed");
+  assert.match((await p.configure()).error, /Unsupported Codex usage signal/);
+  assert.equal(p.usage.store.get(p.usage.blocked), true);
+  assert.equal(client.client.getLayer(layerId).get("reserve_enabled", false), true);
 });
 
 test("shared quota lock notifies mounted composers without disabling unrelated restrictions", async () => {

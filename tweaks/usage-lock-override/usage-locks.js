@@ -36,8 +36,11 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
   const scannedModules = new Set();
   const usageAtoms = new Map();
   const presentationAtoms = new Map();
+  const signalDirtyFlags = new WeakMap();
+  const signalHandle = Symbol.for("octane.signal-handle");
   const resolvers = new Map();
   const clients = new Map();
+  let createSnapshotView;
   let stopped = false;
   let failure;
   let timer;
@@ -75,7 +78,7 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
     let active = true;
     function read(...args) {
       const value = Reflect.apply(originalRead, this, args);
-      return active ? transform(value) : value;
+      return active ? present(value, transform) : value;
     }
     atom.read = read;
     atoms.set(atom, () => {
@@ -86,10 +89,82 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
     publish(atom, store);
   }
 
-  function suppressUsageNotices() {
+  function fail(error, defer = true) {
+    if (failure || stopped) return;
+    failure = String(error);
+    function stopWithError() {
+      if (stopped) return;
+      state.stop();
+      console.error("[codexdc] Usage Lock Override stopped:", error);
+    }
+    // Selector resolution can run inside React. Restore hooks outside render.
+    if (defer) queueMicrotask(stopWithError);
+    else stopWithError();
+  }
+
+  function present(value, transform) {
+    if (failure || stopped) return value;
+    try { return transform(value); }
+    catch (error) {
+      fail(error);
+      return value;
+    }
+  }
+
+  function dirtyFlag(graph) {
+    if (signalDirtyFlags.has(graph)) return signalDirtyFlags.get(graph);
+    const probe = graph.derived$(null, () => false);
+    const unread = probe.flags;
+    probe.latest();
+    const flag = unread & ~probe.flags;
+    probe.getter = () => true;
+    probe.flags |= flag;
+    if (!flag || (flag & (flag - 1)) !== 0 || probe.latest() !== true) {
+      throw new Error("Unsupported Codex signal invalidation");
+    }
+    signalDirtyFlags.set(graph, flag);
+    return flag;
+  }
+
+  function patchSignal(signal, graph, atoms, transform) {
+    if (atoms.has(signal)) return;
+    if (graph?.retired) return;
+    if (signal.kind !== "derived" || typeof signal.getter !== "function" || typeof signal.latest !== "function"
+      || !Number.isInteger(signal.flags) || typeof graph?.signal$ !== "function" || typeof graph.derived$ !== "function"
+      || typeof graph.batch !== "function") {
+      throw new Error("Unsupported Codex usage signal");
+    }
+    const dirty = dirtyFlag(graph);
+    const originalGetter = signal.getter;
+    const enabled = graph.signal$(null, false);
+    function getter(...args) {
+      const active = enabled.get();
+      const value = Reflect.apply(originalGetter, this, args);
+      return active ? present(value, transform) : value;
+    }
+    signal.getter = getter;
+    atoms.set(signal, () => {
+      if (signal.getter === getter) signal.getter = originalGetter;
+      if (!graph.retired) enabled.set(false);
+    });
+    // Attach a reactive dependency before toggling it. The graph then publishes
+    // the change to existing readers without replacing the binding or its observers.
+    queueMicrotask(() => {
+      if (stopped || failure || graph.retired || signal.getter !== getter) return;
+      try {
+        graph.batch(() => {
+          signal.flags |= dirty;
+          signal.latest();
+          enabled.set(true);
+        });
+      } catch (error) { fail(error); }
+    });
+  }
+
+  function suppressUsageNotices(view) {
     const results = new WeakMap();
     return (result) => {
-      const data = result.data;
+      const data = result?.data;
       if (data == null) return result;
       // Hide sidebar warning presentations at any usage level, alongside the
       // exhausted-usage modal. Keep quotas, credits, polling and model upsells.
@@ -117,7 +192,7 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
           // falling back to an older warning implementation.
           ...(data.sidebar_usage_warnings != null ? { sidebar_usage_warnings: { default: null } } : {}),
         };
-        wrapped = new Proxy(result, {
+        wrapped = view ? view(result, { data: presentation }) : new Proxy(result, {
           get(target, property, receiver) {
             return property === "data" ? presentation : Reflect.get(target, property, receiver);
           },
@@ -135,8 +210,20 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
     const originalResolve = selector.resolve;
     const atoms = index === 0 ? usageAtoms : presentationAtoms;
     const transform = index === 0 ? () => false : suppressUsageNotices();
-    function patchBindingInNode(atom, node) {
-      if (atom) patchAtom(atom, node.store, atoms, transform);
+    let signalTransform = index === 0 ? transform : null;
+    function patchBindingInNode(binding, node) {
+      if (!binding || failure) return;
+      try {
+        if (binding[signalHandle]) {
+          if (!signalTransform) {
+            if (!createSnapshotView) throw new Error("Unsupported Codex query snapshot view");
+            signalTransform = suppressUsageNotices(createSnapshotView);
+          }
+          patchSignal(binding, node.graph, atoms, signalTransform);
+        } else {
+          patchAtom(binding, node.store, atoms, transform);
+        }
+      } catch (error) { fail(error); }
     }
     function resolve(node, chain, ...args) {
       const binding = Reflect.apply(originalResolve, this, [node, chain, ...args]);
@@ -164,6 +251,13 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
       sources.push([id, String(runtime.m[id])]);
     }
     if (!sources.length) return;
+    for (const [id, source] of sources) {
+      if (!createSnapshotView && source.includes("createSnapshotView") && source.includes("recordDerivedQueryResult")) {
+        const api = Object.values(runtime.c[id].exports)
+          .find(value => typeof value?.createSnapshotView === "function" && typeof value.recordDerivedQueryResult === "function");
+        if (api) createSnapshotView = api.createSnapshotView.bind(api);
+      }
+    }
     const found = findUsageModules(sources);
     for (const [index, kind, label] of [[0, "gates", "shared usage-block selector"], [1, "presentations", "shared usage presentation query"]]) {
       for (const { id, name } of found[kind]) {
@@ -316,9 +410,7 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
     try {
       refresh();
     } catch (error) {
-      failure = String(error);
-      state.stop();
-      console.error("[codexdc] Usage Lock Override stopped:", error);
+      fail(error, false);
     }
   }, 1000);
   return state.status();
