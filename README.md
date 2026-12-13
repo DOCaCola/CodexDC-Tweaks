@@ -13,6 +13,7 @@ Install and update them from the **Tweak Store** inside CodexDC.
 | Remember Predictions | Restore the last composer suggestion for an unchanged turn after restarting CodexDC |
 | Restart Session Command | Add a command to restart the shared local backend |
 | Shell Display Fixes | Simplify displayed MSYS shell prefixes on Windows |
+| Turn Activity Indicator | Show an animated ellipsis and live elapsed times beside the composer controls during an active turn |
 | Usage Lock Override | Keep model selection and chat input available after usage exhaustion |
 
 Usage Lock Override disables forced Luna Reserve selection and the shared Codex

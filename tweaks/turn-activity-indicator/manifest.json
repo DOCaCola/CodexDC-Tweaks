@@ -1,0 +1,11 @@
+{
+  "id": "local.turn-activity-indicator",
+  "name": "Turn Activity Indicator",
+  "version": "0.1.0",
+  "description": "Shows an animated ellipsis beside the composer controls during an active turn, with elapsed times since your last request and the agent’s last activity.",
+  "scope": "main",
+  "main": "index.js",
+  "githubRepo": "DOCaCola/CodexDC-Tweaks",
+  "author": "DOCaCola",
+  "minRuntime": ">=1.0.13"
+}
