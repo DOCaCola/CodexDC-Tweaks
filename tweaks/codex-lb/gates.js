@@ -19,14 +19,14 @@ async function javascriptFiles(directory) {
   return nested.flat();
 }
 
-// Every pattern must match exactly once across the sources and all of them must
-// name the same gate; otherwise the build is unsupported.
+// Each call site must be found. Settings is built into several entry points,
+// so matching copies are expected, but conflicting IDs fail the whole scan.
 function gateIn(sources, patterns) {
-  const ids = patterns.map((pattern) => {
-    const matches = sources.flatMap((source) => [...source.matchAll(pattern)]);
-    return matches.length === 1 ? matches[0].groups.gate : null;
-  });
-  return ids.every((id) => id != null && id === ids[0]) ? ids[0] : null;
+  const sites = patterns.map((pattern) =>
+    sources.flatMap((source) => Array.from(source.matchAll(pattern), (match) => match.groups.gate)),
+  );
+  const ids = new Set(sites.flat());
+  return sites.every((site) => site.length > 0) && ids.size === 1 ? ids.values().next().value : null;
 }
 
 // The renderer is split into thousands of chunks whose names change with every

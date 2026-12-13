@@ -8,8 +8,6 @@ function findUsageModules(modules) {
   const call = "(?:\\(0,[$\\w.]+\\)|[$\\w.]+)";
   const declaration = new RegExp("([$\\w]+)=" + call + "\\([$\\w.]+,\\(\\{get:[$\\w]+\\}\\)=>\\{", "g");
   const gateAuth = new RegExp(quote + "chatgpt" + quote + "!==[$\\w]+\\.authMethod|\\.authMethod!==" + quote + "chatgpt" + quote);
-  const sidebarAlert = new RegExp("[$\\w]+=\\{personal:" + quote + "(\\d+)" + quote + ",workspace_owner:" + quote + "(\\d+)" + quote
-    + ",workspace_member:" + quote + "(\\d+)" + quote + "\\},[$\\w]+=\\{enabled:!1,showWithCredits:!1,exposureThresholdPercent:", "g");
 
   const quotes = "\"'\x60", opening = "{([", closingBrackets = "})]";
 
@@ -110,16 +108,13 @@ function findUsageModules(modules) {
     });
   }
 
-  const result = { gates: [], presentations: [], sidebarAlertLayers: [] };
+  const result = { gates: [], presentations: [] };
   for (const [id, source] of modules) {
     if (source.includes(".windowMinutes===")) {
       result.gates.push(...exported(id, source, gateDeclarations(source), "shared usage-block selector"));
     }
     if (source.includes("usage-settings")) {
       result.presentations.push(...exported(id, source, presentationDeclarations(source), "shared usage presentation query"));
-    }
-    if (source.includes("workspace_owner:")) {
-      for (const match of source.matchAll(sidebarAlert)) result.sidebarAlertLayers.push({ id, layers: match.slice(1) });
     }
   }
   return result;

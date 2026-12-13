@@ -19,8 +19,10 @@ const BUNDLE_STATE = Symbol.for("codexdc.codex-lb.bundle");
 // config check behind the settings row, the run gate, and the eligibility check.
 const PREDICTION_CODE = [
   "class P{constructor(c){this.controller=c}async isEnabledByRemoteConfig(){return(await this.controller.getConfig())?.is_enabled===!0}}",
-  "async function FRe({client:e,threadId:t,latestTurnId:r,generationTrigger:n,prompt:i,promptVersion:s,configuredReasoningEffort:a,unsupportedModels:o,interruptOnCancel:l=!1}){let f=await e.resumeThread(t),b=null;if(f.collaborationMode?.mode===\"plan\"?b=\"plan_mode\":\"openai\"!==f.modelProvider?b=\"unsupported_provider\":o?.includes(f.model)&&(b=\"unsupported_model\"),null!=b)return b;return \"eligible\"}",
-  "async function run(o,thread){if(null==o||!o.is_enabled)return null;return FRe({client:{resumeThread:async()=>thread},threadId:1,latestTurnId:2,generationTrigger:3,prompt:4,promptVersion:5,configuredReasoningEffort:6,unsupportedModels:o.unsupported_models,interruptOnCancel:!1})}",
+  'function supports(version,capability){return capability==="threadSample"||capability==="threadSampleModelOverride"}',
+  'const api={supports}',
+  'async function FRe({client:e,threadId:t,latestTurnId:r,generationTrigger:n,prompt:i,promptVersion:s,configuredModel:m,configuredReasoningEffort:a,unsupportedModels:o,interruptOnCancel:l=!1}){let f=await e.resumeThread(t),b=null;if(f.collaborationMode?.mode==="plan"?b="plan_mode":"openai"!==f.modelProvider?b="unsupported_provider":o?.includes(f.model)&&(b="unsupported_model"),null!=b)return b;let g=a??f.reasoningEffort;if(!(0,api.supports)(e.appServerVersion,"threadSample"))return null;let v=m&&(0,api.supports)(e.appServerVersion,"threadSampleModelOverride")?m:void 0;return v??"eligible"}',
+  'async function run(o,thread){if(null==o||!o.is_enabled)return null;return FRe({client:{resumeThread:async()=>thread},threadId:1,latestTurnId:2,generationTrigger:3,prompt:4,promptVersion:5,configuredModel:o.prediction_model,configuredReasoningEffort:6,unsupportedModels:o.unsupported_models,interruptOnCancel:!1})}',
 ].join(";");
 
 function loadPredictionCode(source: string) {
@@ -63,6 +65,9 @@ test("predictions run for models codex-lb confirms and keep OpenAI's decision fo
     assert.equal(await run(disabled, { modelProvider: "codex-lb", collaborationMode: { mode: "plan" } }), "plan_mode");
     assert.equal(await run(disabled, { modelProvider: "openai", model: "gpt-6.1-sol" }), "unsupported_provider");
     assert.equal(await run(enabled, { modelProvider: "openai", model: "gpt-6.1-sol" }), "eligible");
+    const override = { ...enabled, prediction_model: "openai-sampling-model" };
+    assert.equal(await run(override, { modelProvider: "openai", model: "gpt-6.1-sol" }), "openai-sampling-model");
+    assert.equal(await run(override, { modelProvider: "codex-lb", model: "gpt-6.1-sol" }), "eligible");
     assert.equal(await run(null, { modelProvider: "codex-lb", model: "gpt-6.1-sol" }), null);
   });
   assert.equal(await run(disabled, { modelProvider: "codex-lb", model: "gpt-6.1-sol" }), null);
@@ -239,9 +244,9 @@ test("the registry reports offered capabilities and notifies on changes", async 
 test("each feature gate is discovered from the renderer chunks and kept for the current build", async () => {
   const root = mkdtempSync(join(tmpdir(), "codex-lb-gates-"));
   const assets = join(root, "webview", "assets");
-  const settings = "let h=e.enabled,f=(0,G.Zj)(\"4290031608\"),m=Y.appServices.cumberbatch,b=(0,g.Ul)(Z.o8);";
-  const composer = "h=(0,o.un)(c.u,({get:e})=>e(m.JW,\"4290031608\")&&(0,u.CN)(e,(0,l.W)().enabled)&&null!=s.appServices.cumberbatch),f=1;";
-  const background = "async function zN(e,t,n,a){let s=H.appServices?.cumberbatch;if(!(null==s||null!=n.automationKind||(0,i.ZJQ)(n.hostId))&&a()&&(0,ej.ie)(e,\"4290031608\"))try{}finally{}}";
+  const settings = 'let p=make(()=>({queryKey:["cumberbatch-availability",a,b],queryFn:()=>{const x=1;return x}})),m=(0,s.i1)(i.u,(e,{get:t})=>{if(!t("search"===e?d.P:c.JW,"4290031608"))return null;let{data:a,isError:s}=t(p);return!0!==a||s?null:h});';
+  const composer = 'h=(0,o.un)(c.u,({get:e})=>e(m.JW,"4290031608")&&(0,u.CN)(e,(0,l.W)().enabled)&&null!=s.appServices.cumberbatch),f=1;';
+  const background = 'async function zN(e,t,n,a){let s=H.appServices?.cumberbatch;if(!(null==s||"failed"===n.status||null!=n.automationKind||(0,i.ZJQ)(n.hostId))&&a()&&(0,ej.ie)(e,"4290031608"))try{}finally{}}';
   const write = (files: Record<string, string>) => {
     rmSync(assets, { recursive: true, force: true });
     mkdirSync(join(assets, "async"), { recursive: true });
@@ -280,11 +285,23 @@ test("each feature gate is discovered from the renderer chunks and kept for the 
     assert.deepEqual([...store.keys()], ["gates"]);
 
     write({
-      "async/553834.a.js": settings + settings,
+      "async/553834.a.js": settings,
+      "async/386413.e.js": settings.replaceAll("d.P", "q.T"),
       "async/16389.b.js": composer,
       "182735.d.js": background,
     });
-    assert.deepEqual([...await discover("3")], []);
+    assert.deepEqual([...await discover("3")], [["composer_predictions", "4290031608"]]);
+
+    write({
+      "async/553834.a.js": settings,
+      "async/386413.e.js": settings.replace("4290031608", "2"),
+      "async/16389.b.js": composer,
+      "182735.d.js": background,
+    });
+    assert.deepEqual([...await discover("4")], []);
+
+    write({ "async/16389.b.js": composer, "182735.d.js": background });
+    assert.deepEqual([...await discover("5")], []);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

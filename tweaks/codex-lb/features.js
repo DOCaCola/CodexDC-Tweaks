@@ -6,8 +6,8 @@
 // one chunk of the main-process build and must match exactly once there;
 // otherwise the whole feature stays unchanged. The renderer shows a feature only
 // behind its Statsig gate, which the tweak turns on while codex-lb offers the
-// capability. Each gate pattern must match exactly once across the renderer
-// chunks that contain the gate's marker.
+// capability. Renderer call sites, including copies in separate entry points,
+// must agree on the same gate.
 
 const REGISTRY_EXPRESSION = 'globalThis[Symbol.for("codexdc.codex-lb.capabilities")]';
 // Whether OpenAI's remote prediction config enables predictions for the
@@ -30,11 +30,11 @@ const FEATURES = [
       marker: "cumberbatch",
       patterns: [
         // The "Show predictions" settings row.
-        /[$\w]+=\(0,[$\w]+\.[$\w]+\)\("(?<gate>\d+)"\),[$\w]+=[$\w]+\.appServices\.cumberbatch,/g,
+        /queryKey:\["cumberbatch-availability",[\s\S]{0,1600}?\([$\w]+,\{get:(?<get>[$\w]+)\}\)=>\{if\(!\k<get>\("search"===[$\w]+\?[$\w.]+:[$\w.]+,"(?<gate>\d+)"\)\)return null;let\{data:[$\w]+,isError:[$\w]+\}=\k<get>\(/g,
         // Predictions in the composer.
         /[$\w]+\([$\w]+\.[$\w]+,"(?<gate>\d+)"\)&&\(0,[$\w]+\.[$\w]+\)\([$\w]+,\(0,[$\w]+\.[$\w]+\)\(\)\.enabled\)&&null!=[$\w]+\.appServices\.cumberbatch\)/g,
         // Background predictions after each non-automation turn.
-        /let ([$\w]+)=[$\w]+\.appServices\?\.cumberbatch;if\(!\(null==\1\|\|null!=[$\w]+\.automationKind\|\|\(0,[$\w]+\.[$\w]+\)\([$\w]+\.hostId\)\)&&[$\w]+\(\)&&\(0,[$\w]+\.[$\w]+\)\([$\w]+,"(?<gate>\d+)"\)\)try\{/g,
+        /let ([$\w]+)=[$\w]+\.appServices\?\.cumberbatch;if\(!\(null==\1\|\|[^;]{0,180}?null!=[$\w]+\.automationKind\|\|\(0,[$\w]+\.[$\w]+\)\([$\w]+\.hostId\)\)&&[$\w]+\(\)&&\(0,[$\w]+\.[$\w]+\)\([$\w]+,"(?<gate>\d+)"\)\)try\{/g,
       ],
     },
     patches: [
@@ -58,7 +58,7 @@ const FEATURES = [
           `unsupportedModels:${config}.unsupported_models,codexLbRemotePredictions:${config}.is_enabled===!0,`,
       },
       {
-        pattern: /(\{client:[$\w]+,threadId:[$\w]+,latestTurnId:[$\w]+,generationTrigger:[$\w]+,prompt:[$\w]+,promptVersion:[$\w]+,configuredReasoningEffort:[$\w]+,unsupportedModels:[$\w]+,)/g,
+        pattern: /(\{client:[$\w]+,threadId:[$\w]+,latestTurnId:[$\w]+,generationTrigger:[$\w]+,(?:[$\w]+:[$\w]+,)*unsupportedModels:[$\w]+,)/g,
         replace: (parameters) => `${parameters}codexLbRemotePredictions:${REMOTE_PREDICTIONS},`,
       },
       {
@@ -67,6 +67,12 @@ const FEATURES = [
         pattern: /(?<![$\w])([$\w]+)\.collaborationMode\?\.mode==="plan"\?([$\w]+)="plan_mode":"openai"!==\1\.modelProvider\?\2="unsupported_provider":/g,
         replace: (thread, reason) =>
           `${thread}.collaborationMode?.mode==="plan"?${reason}="plan_mode":!(${thread}.modelProvider==="openai"&&${REMOTE_PREDICTIONS}!==!1||${allows(thread, "composer_predictions")})?${reason}="unsupported_provider":`,
+      },
+      {
+        // OpenAI can supply a sampling-model override. A custom provider
+        // must sample with the thread model it advertised for predictions.
+        pattern: /(let [$\w]+=[$\w]+\?\?([$\w]+)\.reasoningEffort;if\(!\(0,[$\w]+\.[$\w]+\)\([$\w]+\.appServerVersion,"threadSample"\)\)return null;let [$\w]+=)(?=[$\w]+&&\(0,[$\w]+\.[$\w]+\)\([$\w]+\.appServerVersion,"threadSampleModelOverride"\))/g,
+        replace: (prefix, thread) => `${prefix}${thread}.modelProvider==="openai"&&`,
       },
     ],
   },

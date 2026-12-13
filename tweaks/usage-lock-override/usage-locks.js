@@ -31,8 +31,6 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
 
   const selectors = [];
   const selectorModules = { gates: new Set(), presentations: new Set() };
-  const sidebarAlertModules = new Set();
-  const sidebarAlertLayers = new Set();
   const scannedModules = new Set();
   const usageAtoms = new Map();
   const presentationAtoms = new Map();
@@ -166,8 +164,8 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
     return (result) => {
       const data = result?.data;
       if (data == null) return result;
-      // Hide sidebar warning presentations at any usage level, alongside the
-      // exhausted-usage modal. Keep quotas, credits, polling and model upsells.
+      // Current Codex gets sidebar warnings from the usage presentation.
+      // Remove only notice copy and preserve the underlying quota and credits.
       const hideUpsell = data.rate_limit?.allowed === false && data.rate_limit_upsell != null
         && data.rate_limit_upsell.banner_type !== "image_generation_limit_reached"
         && data.rate_limit_upsell.model_slug == null
@@ -188,8 +186,7 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
             ambient_usage: { ...data.ambient_usage, default: { ...ambient, source: undefined, profile_subtext: undefined } },
           } : {}),
           ...(data.rate_limit_warning != null ? { rate_limit_warning: undefined } : {}),
-          // An empty presentation keeps the current sidebar renderer from
-          // falling back to an older warning implementation.
+          // Clear both the default and any model-specific sidebar notices.
           ...(data.sidebar_usage_warnings != null ? { sidebar_usage_warnings: { default: null } } : {}),
         };
         wrapped = view ? view(result, { data: presentation }) : new Proxy(result, {
@@ -266,12 +263,6 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
         hookSelector(runtime.c[id].exports[name], index);
       }
     }
-    for (const { id, layers } of found.sidebarAlertLayers) {
-      if (sidebarAlertModules.size) throw new Error("Unsupported Codex build: expected one sidebar usage-alert configuration");
-      sidebarAlertModules.add(id);
-      for (const name of layers) sidebarAlertLayers.add(name);
-      for (const client of clients.keys()) notify(client);
-    }
   }
 
   function refreshUsageScopes() {
@@ -316,11 +307,6 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
     const descriptor = Object.getOwnPropertyDescriptor(client, "getLayer");
     const wrappedLayers = new Map();
     let enabled = true;
-    // reserve_enabled exists only for forced Luna Reserve selection, so it is
-    // overridden on every layer without waiting for its lazy module to load.
-    function overridden(name, parameter) {
-      return parameter === "reserve_enabled" || (parameter === "enabled" && sidebarAlertLayers.has(name));
-    }
     function getLayer(name, ...args) {
       const value = Reflect.apply(original, this, [name, ...args]);
       if (!enabled) return value;
@@ -334,7 +320,7 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
         wrapped = {
           ...value,
           get(parameter, ...args) {
-            if (enabled && overridden(name, parameter)) return false;
+            if (enabled && parameter === "reserve_enabled") return false;
             return Reflect.apply(value.get, value, [parameter, ...args]);
           },
         };
@@ -352,7 +338,6 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
       notify(client);
     });
     notify(client);
-    console.info("[codexdc] Forced Luna Reserve selection and sidebar usage alerts disabled");
   }
 
   function refresh() {
@@ -383,7 +368,6 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
       clients: clients.size,
       usageAtoms: usageAtoms.size,
       presentationAtoms: presentationAtoms.size,
-      sidebarAlertLayers: sidebarAlertLayers.size,
       ...(failure ? { error: failure } : {}),
     }),
     stop() {

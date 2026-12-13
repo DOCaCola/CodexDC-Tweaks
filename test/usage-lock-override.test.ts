@@ -10,7 +10,6 @@ const { configureUsageLocks } = require("../tweaks/usage-lock-override/usage-loc
 const { findUsageModules } = require("../tweaks/usage-lock-override/usage-modules.js");
 const { isAppPage, createController } = require("../tweaks/usage-lock-override/index.js").__test;
 const layerId = "2458863263";
-const sidebarAlertLayers = ["3605558075", "1385051397", "2673725514"];
 const key = "__testUsageLocks";
 const runtimeUrl = "app://-/assets/348410.runtime.js";
 
@@ -91,7 +90,6 @@ function moduleRuntime(usage: ReturnType<typeof usageScope>) {
     loadUsage() {
       load("a6kU", gateSource, { U: usage.selector });
       load("gPv1", presentationSource, { Ix: usage.presentationSelector });
-      load("XPat", sidebarSource, {});
     },
   };
 }
@@ -145,23 +143,19 @@ const presentationSource = "gPv1(e,t,n){let v=(0,s.RD)(d.u,I(\"automatic\"),_.m9
   // Codex 26.1103 also exports an inline invalidation function from this module.
   + "n.d(t,{Os:()=>T},{$$:function(e,{includePresentations:t=!1}={}){\"push\"!==e.get(_.n0).transport"
   + "&&(t?e.queryClient.invalidateQueries({queryKey:[\"rate-limit-status\"]}):e.query.invalidate(v))},Ix:v,qR:E})}";
-const sidebarSource = "XPat(e,t,n){let u={personal:\"3605558075\",workspace_owner:\"1385051397\",workspace_member:\"2673725514\"},"
-  + "d={enabled:!1,showWithCredits:!1,exposureThresholdPercent:20,remainingThresholdPercent:20};n.d(t,{Pr:()=>u})}";
-
-test("finds the shared usage gate, automatic usage query and sidebar alert layers in Rspack modules", () => {
+test("finds the shared usage gate, automatic usage query in Rspack modules", () => {
   assert.deepEqual(findUsageModules([
-    ["gate", gateSource], ["usage", presentationSource], ["alerts", sidebarSource], ["other", "x(e,t,n){n.d(t,{a:()=>b})}"],
+    ["gate", gateSource], ["usage", presentationSource], ["other", "x(e,t,n){n.d(t,{a:()=>b})}"],
   ]), {
     gates: [{ id: "gate", name: "U" }],
     presentations: [{ id: "usage", name: "Ix" }],
-    sidebarAlertLayers: [{ id: "alerts", layers: sidebarAlertLayers }],
   });
   assert.deepEqual(findUsageModules([["usage", presentationSource.replaceAll("\"", "\x60")]]).presentations,
     [{ id: "usage", name: "Ix" }]);
 });
 
 test("ignores the settings usage query, unrelated gates and incomplete usage queries", () => {
-  const empty = { gates: [], presentations: [], sidebarAlertLayers: [] };
+  const empty = { gates: [], presentations: [] };
   assert.deepEqual(findUsageModules([
     ["settings", presentationSource.replace("I(\"automatic\")", "I(\"usage-settings\")")],
     ["interval", presentationSource.replace("base_interval_ms", "unrelated_interval")],
@@ -475,12 +469,6 @@ test("enabling updates subscribed selectors immediately and restores current ser
   assert.equal((await p.configure()).status, "active");
   assert.equal(reserveActive, false);
   assert.equal(values.reserve_enabled, true);
-  const cachedAlerts = sidebarAlertLayers.map(name => client.getLayer(name));
-  for (const alertLayer of cachedAlerts) {
-    assert.equal(alertLayer.get("enabled", true), false);
-    assert.equal(alertLayer.get("reserve_enabled", true), false);
-    assert.equal(alertLayer.get("other_setting", 0), 17);
-  }
   assert.equal(values.enabled, true);
   assert.equal(client.getLayer(layerId).get("enabled", false), true);
   const unrelated = client.getLayer("unrelated");
@@ -499,7 +487,6 @@ test("enabling updates subscribed selectors immediately and restores current ser
   assert.equal(client.getLayer, original);
   assert.equal(reserveActive, true);
   assert.equal(cached.get("reserve_enabled", false), true);
-  for (const alertLayer of cachedAlerts) assert.equal(alertLayer.get("enabled", false), true);
   assert.equal(p.timers.size, 0);
 });
 
@@ -542,18 +529,15 @@ test("hooks usage modules when Codex loads them lazily", async () => {
   const { client } = featureClient();
   const p = page(client, "app://-/index.html", false);
   const waiting = await p.configure();
-  assert.deepEqual([waiting.status, waiting.usageAtoms, waiting.sidebarAlertLayers], ["waiting", 0, 0]);
+  assert.deepEqual([waiting.status, waiting.usageAtoms, waiting.presentationAtoms], ["waiting", 0, 0]);
   assert.equal(client.getLayer(layerId).get("reserve_enabled", true), false);
-  assert.equal(client.getLayer(sidebarAlertLayers[0]).get("enabled", false), true);
   assert.equal(p.usage.store.get(p.usage.blocked), true);
   p.modules.loadUsage();
   p.tick();
   assert.equal((await p.configure()).status, "active");
   assert.equal(p.usage.store.get(p.usage.blocked), false);
-  for (const name of sidebarAlertLayers) assert.equal(client.getLayer(name).get("enabled", true), false);
   await p.configure(false);
   assert.equal(p.usage.store.get(p.usage.blocked), true);
-  assert.equal(client.getLayer(sidebarAlertLayers[0]).get("enabled", false), true);
 });
 
 test("stops and restores the app when a second usage gate appears", async () => {
