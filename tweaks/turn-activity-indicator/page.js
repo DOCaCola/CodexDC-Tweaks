@@ -11,6 +11,7 @@ async function install({ key, owner, enabled }, loadDesktop, createTurnClock) {
   previous?.stop();
 
   const footerSelector = "[data-composer-leading-controls]";
+  const permissionsSelector = '[data-composer-navigation-target="permissions"]';
   const hiddenSelector = '[data-app-shell-active-page="false"], [inert], [hidden]';
   const marker = "data-codexdc-turn-activity";
   const bindings = new Map();
@@ -89,7 +90,8 @@ async function install({ key, owner, enabled }, loadDesktop, createTurnClock) {
       pending = false;
       if (disposed) return;
       const turn = state?.turn;
-      if (turn?.status === "inProgress" && (!turn.turnId || turn.turnId !== clock.read().finishedTurnId)) {
+      const active = turn?.status === "inProgress" && (!turn.turnId || turn.turnId !== clock.read().finishedTurnId);
+      if (active) {
         const turnKey = state.keys.at(-1)?.entityKey ?? turn.turnId;
         const { requestAt, activityAt } = clock.read();
         if (seededTurn !== turnKey || (seededDetails !== turn && (requestAt === null || activityAt === null))) {
@@ -97,6 +99,9 @@ async function install({ key, owner, enabled }, loadDesktop, createTurnClock) {
           seededTurn = turnKey;
           seededDetails = turn;
         }
+      }
+      const permissions = active && footer.querySelector(permissionsSelector);
+      if (permissions && permissions.checkVisibility({ visibilityProperty: true })) {
         activeIndicator ??= indicator(footer, () => clock.read());
         activeIndicator.place();
       } else if (activeIndicator) {
@@ -132,7 +137,7 @@ async function install({ key, owner, enabled }, loadDesktop, createTurnClock) {
     });
     return {
       route: located.route,
-      place: () => activeIndicator?.place(),
+      scheduleDraw,
       stop() { disposed = true; unwatch(); unsubscribe?.(); activeIndicator?.remove(); },
     };
   }
@@ -164,7 +169,7 @@ async function install({ key, owner, enabled }, loadDesktop, createTurnClock) {
       const located = desktop.findRoute(footer);
       const prior = bindings.get(footer);
       if (prior?.route === located?.route) {
-        prior?.place();
+        prior?.scheduleDraw();
         continue;
       }
       prior?.stop();
@@ -187,14 +192,17 @@ async function install({ key, owner, enabled }, loadDesktop, createTurnClock) {
       [...record.addedNodes, ...record.removedNodes].some(containsFooter))) schedule();
   });
   observer.observe(document.body, {
-    childList: true, subtree: true, attributeFilter: ["data-app-shell-active-page", "hidden", "inert"],
+    childList: true, subtree: true,
+    attributeFilter: ["data-app-shell-active-page", "data-composer-navigation-target", "hidden", "inert", "class", "style"],
   });
   window.addEventListener("popstate", schedule);
+  window.addEventListener("resize", schedule);
   await reconcile();
 
   function stop() {
     observer?.disconnect();
     window.removeEventListener("popstate", schedule);
+    window.removeEventListener("resize", schedule);
     for (const binding of bindings.values()) binding.stop();
     bindings.clear();
     style?.remove();

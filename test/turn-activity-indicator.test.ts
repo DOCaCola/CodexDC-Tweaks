@@ -33,13 +33,16 @@ test("recovers elapsed times from loaded turns and distinguishes steering from a
   assert.deepEqual(clock.read(), { requestAt: 4100, activityAt: 4000, finishedTurnId: "turn" });
 });
 
-test("keeps the ellipsis at the end of the left control row when the composer layout changes", async () => {
+test("keeps the ellipsis at the end of the left control row only while permissions are visible", async () => {
   const page = new JSDOM(`
+    <style>.hidden { display: none; }</style>
     <div data-app-shell-active-page="true">
       <div style="display:flex">
         <div data-composer-leading-controls style="display:contents">
           <button>Attach</button>
-          <div class="grow-2"><div class="flex w-max"><button>Full access</button></div></div>
+          <div class="grow-2"><div class="flex w-max">
+            <button data-composer-navigation-target="permissions">Ask for approval</button>
+          </div></div>
         </div>
         <div data-composer-trailing-controls><button>Model</button><button>Stop</button></div>
       </div>
@@ -48,6 +51,13 @@ test("keeps the ellipsis at the end of the left control row when the composer la
   });
   const window = page.window;
   const { document } = window;
+  window.HTMLElement.prototype.checkVisibility = function () {
+    for (let element: Element | null = this; element; element = element.parentElement) {
+      const style = window.getComputedStyle(element);
+      if (style.display === "none" || style.visibility === "hidden") return false;
+    }
+    return true;
+  };
   document.documentElement.lang = "en-US";
   let now = 12000;
   window.Date.now = () => now;
@@ -93,18 +103,27 @@ test("keeps the ellipsis at the end of the left control row when the composer la
     change(model());
     await flush();
     const row = footer.querySelector(".flex.w-max")!;
+    const permissions = row.querySelector('[data-composer-navigation-target="permissions"]')!;
     const trigger = row.lastElementChild?.querySelector(selector);
     assert.equal(trigger?.getAttribute("aria-label"), "Active turn");
-    assert.equal(trigger?.parentElement?.previousElementSibling?.textContent, "Full access");
+    assert.equal(trigger?.parentElement?.previousElementSibling, permissions);
     const otherControl = document.createElement("button");
     otherControl.textContent = "Additional controls";
     row.append(otherControl);
     await flush();
     assert.equal(trigger?.parentElement?.previousElementSibling, otherControl);
     assert.equal(row.lastElementChild?.querySelector(selector), trigger);
+
     assert.deepEqual(Array.from(tooltipLines?.() ?? []), ["Last request: 1 sec", "Last agent activity: Unknown"]);
+    row.classList.add("hidden");
+    await flush();
+    assert.equal(footer.querySelector(selector), null);
+    assert.equal(tooltipLines, null);
     listener(notification("item/agentMessage/delta", { delta: "working" }));
     now += 1000;
+    row.classList.remove("hidden");
+    await flush();
+    assert.ok(row.lastElementChild?.querySelector(selector));
     assert.deepEqual(Array.from(tooltipLines?.() ?? []), ["Last request: 2 sec", "Last agent activity: 1 sec"]);
 
     listener(notification("turn/completed", { turn: { id: "second" } }));
@@ -116,10 +135,16 @@ test("keeps the ellipsis at the end of the left control row when the composer la
     await flush();
     assert.ok(row.lastElementChild?.querySelector(selector));
     assert.equal(disconnects, 1);
-    const compact = footer.querySelector(".grow-2")!;
-    compact.replaceWith(...row.children);
+    const expanded = footer.querySelector(".grow-2")!;
+    const answer = document.createElement("button");
+    answer.textContent = "Answer question";
+    expanded.replaceWith(answer);
     await flush();
-    assert.ok(footer.lastElementChild?.querySelector(selector));
+    assert.equal(footer.querySelector(selector), null);
+    answer.replaceWith(expanded);
+    await flush();
+    assert.ok(row.lastElementChild?.querySelector(selector));
+    assert.equal(disconnects, 1);
     await configure(false);
     assert.equal(footer.querySelector(selector), null);
     assert.equal(disconnects, 2);

@@ -1,7 +1,7 @@
 {
   "id": "local.turn-activity-indicator",
   "name": "Turn Activity Indicator",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Shows an animated ellipsis beside the composer controls during an active turn, with elapsed times since your last request and the agent’s last activity.",
   "scope": "main",
   "main": "index.js",
