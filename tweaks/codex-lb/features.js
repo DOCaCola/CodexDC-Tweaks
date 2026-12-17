@@ -13,6 +13,9 @@ const REGISTRY_EXPRESSION = 'globalThis[Symbol.for("codexdc.codex-lb.capabilitie
 // Whether OpenAI's remote prediction config enables predictions for the
 // signed-in account. Threads on the built-in provider keep that decision.
 const REMOTE_PREDICTIONS = "$codexLbRemotePredictions";
+// Rspack emits both direct and unbound calls to imported functions.
+const member = String.raw`[$\w]+\.[$\w]+`;
+const callee = String.raw`(?:${member}|\(0,${member}\))`;
 
 function allows(threadExpression, capability) {
   return `${REGISTRY_EXPRESSION}?.has(${threadExpression}.modelProvider,${JSON.stringify(capability)},${threadExpression}.model)===!0`;
@@ -32,9 +35,9 @@ const FEATURES = [
         // The "Show predictions" settings row.
         /queryKey:\["cumberbatch-availability",[\s\S]{0,1600}?\([$\w]+,\{get:(?<get>[$\w]+)\}\)=>\{if\(!\k<get>\("search"===[$\w]+\?[$\w.]+:[$\w.]+,"(?<gate>\d+)"\)\)return null;let\{data:[$\w]+,isError:[$\w]+\}=\k<get>\(/g,
         // Predictions in the composer.
-        /[$\w]+\([$\w]+\.[$\w]+,"(?<gate>\d+)"\)&&\(0,[$\w]+\.[$\w]+\)\([$\w]+,\(0,[$\w]+\.[$\w]+\)\(\)\.enabled\)&&null!=[$\w]+\.appServices\.cumberbatch\)/g,
+        new RegExp(String.raw`(?<get>[$\w]+)\(${member},"(?<gate>\d+)"\)&&${callee}\(\k<get>,${callee}\(\)\.enabled\)&&null!=[$\w]+\.appServices\.cumberbatch\)`, "g"),
         // Background predictions after each non-automation turn.
-        /let ([$\w]+)=[$\w]+\.appServices\?\.cumberbatch;if\(!\(null==\1\|\|[^;]{0,180}?null!=[$\w]+\.automationKind\|\|\(0,[$\w]+\.[$\w]+\)\([$\w]+\.hostId\)\)&&[$\w]+\(\)&&\(0,[$\w]+\.[$\w]+\)\([$\w]+,"(?<gate>\d+)"\)\)try\{/g,
+        new RegExp(String.raw`let ([$\w]+)=[$\w]+\.appServices\?\.cumberbatch;if\(!\(null==\1\|\|[^;]{0,180}?null!=[$\w]+\.automationKind\|\|${callee}\([$\w]+\.hostId\)\)&&[$\w]+\(\)&&${callee}\([$\w]+,"(?<gate>\d+)"\)\)try\{`, "g"),
       ],
     },
     patches: [
@@ -71,7 +74,7 @@ const FEATURES = [
       {
         // OpenAI can supply a sampling-model override. A custom provider
         // must sample with the thread model it advertised for predictions.
-        pattern: /(let [$\w]+=[$\w]+\?\?([$\w]+)\.reasoningEffort;if\(!\(0,[$\w]+\.[$\w]+\)\([$\w]+\.appServerVersion,"threadSample"\)\)return null;let [$\w]+=)(?=[$\w]+&&\(0,[$\w]+\.[$\w]+\)\([$\w]+\.appServerVersion,"threadSampleModelOverride"\))/g,
+        pattern: new RegExp(String.raw`(let [$\w]+=[$\w]+\?\?([$\w]+)\.reasoningEffort;if\(!${callee}\([$\w]+\.appServerVersion,"threadSample"\)\)return null;let [$\w]+=)(?=[$\w]+&&${callee}\([$\w]+\.appServerVersion,"threadSampleModelOverride"\))`, "g"),
         replace: (prefix, thread) => `${prefix}${thread}.modelProvider==="openai"&&`,
       },
     ],

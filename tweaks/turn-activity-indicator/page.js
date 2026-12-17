@@ -117,17 +117,14 @@ async function install({ key, owner, enabled }, loadDesktop, createTurnClock) {
     }
     const unwatch = desktop.watchRoute(located, next => {
       const chatChanged = state?.threadId !== next?.threadId || state?.hostId !== next?.hostId;
-      const clientChanged = state?.client !== next?.client;
       state = next;
       if (chatChanged) {
         activeIndicator?.remove();
         activeIndicator = undefined;
         clock = createTurnClock();
         seededTurn = undefined;
-      }
-      if (chatChanged || clientChanged) {
         unsubscribe?.();
-        unsubscribe = next?.client ? desktop.subscribe(next, clock.methods, event => {
+        unsubscribe = next ? desktop.subscribe(next, clock.methods, event => {
           if (event.method === "turn/completed" && event.params.turn.id !== state?.turn?.turnId) return;
           clock.receive(event);
           if (event.method === "turn/completed") scheduleDraw();

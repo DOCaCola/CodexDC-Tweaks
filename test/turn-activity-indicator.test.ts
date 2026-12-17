@@ -6,8 +6,60 @@ import { JSDOM } from "jsdom";
 const require = createRequire(import.meta.url);
 const { createTurnClock } = require("../tweaks/turn-activity-indicator/clock.js");
 const { install } = require("../tweaks/turn-activity-indicator/page.js");
+const { loadDesktop } = require("../tweaks/turn-activity-indicator/native.js");
 
 const notification = (method: string, params: object) => ({ method, params });
+
+test("discovers the mounted renderer by its exports and follows the current thread and host", async () => {
+  const dom = new JSDOM('<script type="module" src="/entry.js"></script>', { runScripts: "outside-only" });
+  const runtime = Object.assign(() => assert.fail("must not execute an unloaded module"), {
+    c: {} as Record<string, object>, m: {} as Record<string, string>,
+  });
+  function register(id: string, source: string, exports: object) {
+    runtime.c[id] = { exports };
+    runtime.m[id] = source;
+  }
+  const scope = { id: Symbol(), __scopeBrand: "RouteScope" };
+  const host = { scope }, conversation = { resolve() {} }, keys = { resolve() {} }, details = { resolve() {} };
+  const key = { entityKey: "last" };
+  const turn = { status: "inProgress" };
+  const values = new Map<object, unknown>([[host, "local"], [conversation, "chat"], [keys, [key]], [details, turn]]);
+  const react = { createElement() {}, useState() {}, version: "test" };
+  register("react", "", react);
+  register("alias", "", react);
+  register("dom", "", { createRoot() {} });
+  register("tooltip", "releaseOnHide:", { m: Object.assign(() => {}, { Trigger: {}, Content: {}, TriggerDecorator: {} }) });
+  register("host", "", { threadHostId$: host });
+  register("scope", "resolveSubscriberSignal:", { s: Object.assign(() => ({
+    watch(fn: Function) { fn({ value: { routeKind: "client-local-thread" }, get: (s: object) => values.get(s) }); },
+  }), { toString: () => "getOwnValue:" }) });
+  register("thread", "d(t,{getThreadScopeRouteId:()=>z,b:()=>X});X=a.u(P,({get:e,scope:t})=>{if(null!=t.value.orbitId)return t.value.routeConversationId", { b: conversation });
+  register("turns", "d(t,{u:()=>K,p:()=>D});a.resolve(H,t).set(x.map(j=>({...t,entityKey:j})));K=f((a,b)=>a(H,b));n(D,{hostId:k.hostId,threadId:k.threadId,entityKey:k.entityKey})?.finalAnswerSample;r.materializedTurns.get(k)",
+    { u: keys, p: details, read: (s: any) => s.materializedTurns.get(key) });
+  let subscription: any, disposed = false;
+  register("rpc", "t.distinguishPending", { watch: Object.assign((_: unknown, target: object, listen: Function, notify: Function) => {
+    listen({ rpc: { subscribe(params: unknown) { subscription = params; } } }, target, notify);
+    return () => { disposed = true; };
+  }, { toString: () => "rpc.onRpcBroken(" }) });
+  try {
+    const load = dom.window.eval(`(${loadDesktop})`);
+    const desktop = await load(async () => ({ __webpack_require__: runtime }));
+    let state: any;
+    desktop.watchRoute({ chain: {}, route: {} }, (next: object) => { state = next; });
+    assert.equal(state.turn, turn);
+    let received = 0;
+    const stop = desktop.subscribe(state, ["item/started"], () => received++, assert.fail);
+    assert.equal(subscription.key.threadId, "chat");
+    assert.equal(subscription.key.hostId, "local");
+    subscription.listener(notification("item/started", { threadId: "other" }));
+    subscription.listener(notification("item/started", { threadId: "chat" }));
+    assert.equal(received, 1);
+    stop();
+    assert.ok(disposed);
+    register("duplicate", runtime.m.turns, {});
+    await assert.rejects(load(async () => ({ __webpack_require__: runtime })), /Expected one Codex/);
+  } finally { dom.window.close(); }
+});
 
 test("recovers elapsed times from loaded turns and distinguishes steering from agent activity", () => {
   let now = 4000;

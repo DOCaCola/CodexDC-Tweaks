@@ -407,6 +407,32 @@ test("sidebar replacement, changing identity and stop clean up all owned DOM", a
   } finally { h.dom.window.close(); }
 });
 
+test("the project menu portal places color after Edit and opens the picker for its trigger", async () => {
+  const h = setup();
+  try {
+    h.dom.window.HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+    const trigger = h.first.header.querySelector("button")!;
+    trigger.id = "project-trigger";
+    const menu = h.doc.createElement("div");
+    menu.setAttribute("role", "menu");
+    menu.dataset.state = "open";
+    menu.setAttribute("aria-labelledby", trigger.id);
+    h.doc.body.append(menu);
+    await h.settle();
+    menu.innerHTML = '<div role="menuitem">Pin</div><div role="menuitem" aria-keyshortcuts="E"><div class="row"><span class="flex w-full"><span data-leading-icon-slot="menu"></span><span>Bearbeiten</span></span></div></div><hr><div role="menuitem">Remove</div>';
+    await h.settle();
+    const button = menu.querySelector<HTMLButtonElement>(".codexdc-project-color-menu")!;
+    assert.equal(button.previousElementSibling?.textContent, "Bearbeiten");
+    assert.equal(button.nextElementSibling?.tagName, "HR");
+    assert.ok(button.querySelector(".row .w-full [data-leading-icon-slot] svg"));
+    menu.addEventListener("keydown", event => { if (event.key === "Escape") menu.remove(); });
+    button.click();
+    await h.settle();
+    assert.equal(menu.isConnected, false);
+    assert.ok(h.doc.querySelector("dialog[open]"));
+  } finally { h.cleanup(); }
+});
+
 test("the inline project menu opens in place without inheriting the folder color", async () => {
   const h = setup({ projectColors: { [key("/work/one")]: "pink" } });
   try {

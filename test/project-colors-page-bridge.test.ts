@@ -52,7 +52,7 @@ test("project context menus get a native color action while the bridge is active
   const { document, MouseEvent, KeyboardEvent } = dom.window;
   const header = document.querySelector("[data-app-action-sidebar-project-row]")!;
   const title = header.firstElementChild!;
-  const stock = [{ id: "edit-project" }];
+  const stock = [{ id: "edit-project" }, { id: "project-actions-separator" }, { id: "remove-project" }];
   const original = () => stock;
   const actionsRef = { current: { getContextMenuItems: original } };
   (header as any).__reactFiber$test = {
@@ -68,8 +68,8 @@ test("project context menus get a native color action while the bridge is active
     assert.equal(fromContextMenu(), true);
     assert.equal(fromContextMenu(), true);
     const items: any[] = actionsRef.current.getContextMenuItems();
-    assert.deepEqual(Array.from(items, item => item.id), ["edit-project", "codexdc-project-color"]);
-    assert.equal(stock.length, 1);
+    assert.deepEqual(Array.from(items, item => item.id), ["edit-project", "codexdc-project-color", "project-actions-separator", "remove-project"]);
+    assert.equal(stock.length, 3);
     assert.equal(items[1].message.defaultMessage, "Project color…");
     assert.equal(items[1].selectAfterClose, true);
     items[1].onSelect();
@@ -79,7 +79,7 @@ test("project context menus get a native color action while the bridge is active
     actionsRef.current = { getContextMenuItems: original };
     header.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true }));
     assert.equal(oldHandle.getContextMenuItems, original);
-    assert.equal(actionsRef.current.getContextMenuItems().length, 2);
+    assert.equal(actionsRef.current.getContextMenuItems().length, 4);
     await install(false);
     assert.equal(actionsRef.current.getContextMenuItems, original);
     items[1].onSelect();
@@ -104,7 +104,7 @@ test("linked project context menu wraps only its own nested actions ref", async 
     assert.equal(handle.getContextMenuItems, original);
     menuProps.linkedLocalProjectId = "local-id";
     open();
-    assert.deepEqual(Array.from(handle.getContextMenuItems(), item => item.id), ["settings", "codexdc-project-color"]);
+    assert.deepEqual(Array.from(handle.getContextMenuItems(), item => item.id), ["codexdc-project-color", "settings"]);
     await install(false);
     assert.equal(handle.getContextMenuItems, original);
   } finally { dom.window.close(); }

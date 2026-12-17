@@ -1,25 +1,57 @@
 "use strict";
 
 // Access the desktop's own renderer and read-only state from its app world.
-async function loadDesktop() {
-  const modules = await Promise.all([...document.querySelectorAll('script[type="module"][src]')].map(script => import(script.src)));
+async function loadDesktop(loadModule = url => import(url)) {
+  const modules = await Promise.all([...document.querySelectorAll('script[type="module"][src]')].map(script => loadModule(script.src)));
   const loaders = new Set(modules.map(module => module.__webpack_require__).filter(loader => typeof loader === "function"));
   if (loaders.size !== 1) throw Error("Could not find the Codex renderer runtime");
   const [load] = loaders;
-  const { createElement, useEffect, useState } = load("AApV");
-  const { createRoot } = load("f45R");
-  const { m: Tooltip } = load("JyQW");
-  const { GD: routeScope } = load("tSEg");
-  const { gI: conversationId } = load("V3rO");
-  const { GB: scopeFor } = load("oRPZ");
-  const { threadHostId$ } = load("nf3G");
-  const { M: turnKeys, Ko: turnDetails, od: readTurn } = load("RzUI");
-  const { u$: hostClient } = load("l00C");
-  const { V: rpcForHost } = load("Dgwo");
-  if (![createElement, createRoot, Tooltip, scopeFor, readTurn, rpcForHost].every(value => typeof value === "function") ||
-    routeScope?.__scopeBrand !== "RouteScope" || !conversationId || !threadHostId$ || !turnKeys || !turnDetails || !hostClient) {
-    throw Error("This Codex build has changed its composer or turn state");
+  // Both module IDs and short export names change between desktop builds.
+  // Search only modules already loaded by this window, once per installation.
+  const loaded = Object.entries(load.c).map(([id, mod]) => ({ source: String(load.m[id]), api: mod.exports }));
+  function one(values, label) {
+    const matches = new Set(values);
+    if (matches.size !== 1) throw Error(`Expected one Codex ${label}, found ${matches.size}`);
+    return matches.values().next().value;
   }
+  function component(test, label) {
+    return one(loaded.map(mod => mod.api).filter(test), label);
+  }
+  function factory(marker) {
+    return one(loaded.filter(mod => mod.source.includes(marker)), marker);
+  }
+  function method(marker, test) {
+    const candidates = loaded.filter(mod => mod.source.includes(marker)).flatMap(mod => Object.values(mod.api));
+    return one(candidates.filter(value => typeof value === "function" && test(value)), marker);
+  }
+  function selector(mod, local, label) {
+    const exports = [...mod.source.matchAll(/([$\w]+):\(\)=>([$\w]+)(?=[,}])/g)];
+    const name = one(exports.filter(m => m[2] === local).map(m => m[1]), label);
+    const value = mod.api[name];
+    if (!value?.resolve) throw Error(`Invalid Codex ${label}`);
+    return value;
+  }
+  const { createElement, useEffect, useState } = component(api => api?.createElement && api.useState && api.version, "React");
+  const { createRoot } = component(api => typeof api?.createRoot === "function", "React DOM client");
+  const Tooltip = method("releaseOnHide:", value => value.TriggerDecorator && value.Trigger && value.Content);
+  const scopeFor = method("resolveSubscriberSignal:", value => String(value).includes("getOwnValue:"));
+  const { threadHostId$ } = component(api => api?.threadHostId$?.scope?.__scopeBrand === "RouteScope", "thread host");
+  const routeScope = threadHostId$.scope;
+  const thread = factory("getThreadScopeRouteId:()=>");
+  const current = /([$\w]+)=[$\w]+\.[\w$]+\([$\w]+,\(\{get:[$\w]+,scope:[$\w]+\}\)=>\{if\(null!=[$\w]+\.value\.orbitId\)return [$\w]+\.value\.routeConversationId/.exec(thread.source);
+  const conversationId = selector(thread, current?.[1], "thread conversation");
+
+  // Follow the signal populated with {hostId, threadId, entityKey} and the
+  // derived selector that looks up the corresponding turn by entityKey.
+  const turns = factory(".materializedTurns.get(");
+  const keys = /\.resolve\(([$\w]+),[$\w]+\)\.set\([$\w]+\.map\(([$\w]+)=>\(\{\.\.\.[$\w]+,entityKey:\2\}\)\)\)/.exec(turns.source);
+  const list = /([$\w]+)=[$\w]+\(\(([$\w]+),([$\w]+)\)=>\2\(([$\w]+),\3\)\)/g;
+  const keySelector = one([...turns.source.matchAll(list)].filter(m => m[4] === keys?.[1]).map(m => m[1]), "turn keys");
+  const turnKeys = selector(turns, keySelector, "turn keys");
+  const detailRead = /[$\w]+\(([$\w]+),\{hostId:[$\w]+\.hostId,threadId:[$\w]+\.threadId,entityKey:[$\w]+\.entityKey\}\)\?\.finalAnswerSample/.exec(turns.source);
+  const turnDetails = selector(turns, detailRead?.[1], "turn details");
+  const readTurn = method(".materializedTurns.get(", value => String(value).includes(".materializedTurns.get("));
+  const watchHost = method(".distinguishPending", value => String(value).includes(".onRpcBroken("));
 
   function findRoute(element) {
     const fiberProperty = Object.keys(element).find(key => key.startsWith("__reactFiber$"));
@@ -49,26 +81,15 @@ async function loadDesktop() {
       const keys = live.get(turnKeys, { hostId, threadId }) ?? [];
       const key = keys.at(-1);
       const turn = key ? live.get(turnDetails, key) : null;
-      const client = live.get(hostClient, hostId);
-      changed({ hostId, threadId, keys, turn, client, scope });
+      changed({ hostId, threadId, keys, turn, scope });
     });
   }
 
   function subscribe({ hostId, threadId, scope }, methods, receive, failed) {
-    // Use the same thread-scoped AppServerManager subscription as Codex itself.
-    let stopped = false;
-    let subscription;
-    void (async () => {
-      subscription = await rpcForHost(scope, hostId).subscribe({
-        type: "notification", key: { hostId, threadId }, methods,
-        listener: event => { if (!stopped && event.params.threadId === threadId) receive(event); },
-      });
-      if (stopped) subscription[Symbol.dispose]();
-    })().catch(error => { if (!stopped) failed(error); });
-    return () => {
-      stopped = true;
-      subscription?.[Symbol.dispose]();
-    };
+    // Let the desktop own reconnection and disposal when the host changes.
+    return watchHost(scope, { hostId, threadId }, (client, key, listener) =>
+      client.rpc.subscribe({ type: "notification", key, methods, listener }),
+    event => { if (event.params.threadId === threadId) receive(event); }, () => {}, failed);
   }
 
   function mountIndicator(container, { marker, label, lines }) {

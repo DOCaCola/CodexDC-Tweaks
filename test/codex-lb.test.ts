@@ -75,6 +75,19 @@ test("predictions run for models codex-lb confirms and keep OpenAI's decision fo
   assert.equal(await run(enabled, { modelProvider: "codex-lb", model: "gpt-6.1-sol" }), "unsupported_provider");
 });
 
+test("direct capability calls preserve the provider-specific sampling model", async () => {
+  const direct = PREDICTION_CODE.replaceAll("(0,api.supports)", "api.supports");
+  const { source, applied } = patchSource(direct);
+  assert.equal(applied.length, 1);
+  const { run } = loadPredictionCode(source);
+  const config = { is_enabled: true, prediction_model: "remote" };
+  await withRegistry({ has: (id: string) => id === "confirmed" }, async () => {
+    assert.equal(await run(config, { modelProvider: "confirmed" }), "eligible");
+    assert.equal(await run(config, { modelProvider: "openai" }), "remote");
+    assert.equal(await run(config, { modelProvider: "other" }), "unsupported_provider");
+  });
+});
+
 test("the predictions setting is offered while codex-lb offers predictions", async () => {
   const { P } = loadPredictionCode(patchSource(PREDICTION_CODE).source);
   const remote = (is_enabled: boolean) => new P({ getConfig: async () => ({ is_enabled }) });
@@ -302,6 +315,9 @@ test("each feature gate is discovered from the renderer chunks and kept for the 
 
     write({ "async/16389.b.js": composer, "182735.d.js": background });
     assert.deepEqual([...await discover("5")], []);
+    const direct = (code: string) => code.replace(/\(0,([$\w]+\.[\w$]+)\)/g, "$1");
+    write({ "settings.js": settings, "composer.js": direct(composer), "background.js": direct(background) });
+    assert.deepEqual([...await discover("6")], [["composer_predictions", "4290031608"]]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

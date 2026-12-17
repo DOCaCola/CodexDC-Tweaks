@@ -58,7 +58,9 @@ async function installPageBridge(enabled, loadModule = url => import(url)) {
       // Register a descriptor before it builds the operating system menu.
       function getContextMenuItems(...args) {
         const items = Reflect.apply(original, this, args);
-        return [...items, {
+        const edit = items.findIndex(item => item.id === "edit-project");
+        const position = edit >= 0 && edit + 1 < items.length ? edit + 1 : Math.max(0, edit);
+        return [...items.slice(0, position), {
           id: "codexdc-project-color",
           message: { id: "codexdc.projectColors.menu", defaultMessage: "Project color…" },
           selectAfterClose: true,
@@ -67,7 +69,7 @@ async function installPageBridge(enabled, loadModule = url => import(url)) {
               header.dispatchEvent(new Event("codexdc:open-project-color", { bubbles: true }));
             }
           },
-        }];
+        }, ...items.slice(position)];
       }
       actions.getContextMenuItems = getContextMenuItems;
       projectActions.set(header, {

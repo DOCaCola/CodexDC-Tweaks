@@ -176,7 +176,23 @@ function createSidebar(api, doc, initial) {
     if (!stock) return;
     if (!gesture.item) {
       const item = button(doc, stock.className, "Department role");
-      item.textContent = "Department role…";
+      // Use the same full-width content and icon column as the native chat
+      // actions. The outer menu item centers any unwrapped text.
+      const slot = stock.querySelector("[data-leading-icon-slot]");
+      const content = doc.createElement("span");
+      content.className = slot?.parentElement.className ?? "flex w-full items-center gap-1.5";
+      if (slot) {
+        const icon = slot.cloneNode(false);
+        icon.setAttribute("aria-hidden", "true");
+        icon.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"><rect x="6" y="1.5" width="4" height="4" rx="1"/><path d="M8 5.5V8M3.5 10.5V8h9v2.5"/><rect x="1.5" y="10.5" width="4" height="4" rx="1"/><rect x="10.5" y="10.5" width="4" height="4" rx="1"/></svg>';
+        content.append(icon);
+      }
+      const label = doc.createElement("span");
+      label.className = "truncate";
+      label.textContent = "Department role…";
+      content.append(label);
+      item.append(content);
+      item.tabIndex = -1;
       item.dataset.departmentsUi = "";
       item.setAttribute("role", "menuitem");
       item.onclick = () => {

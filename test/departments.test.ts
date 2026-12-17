@@ -168,7 +168,7 @@ test("the chat role follows a delayed or rebuilt menu and stays scoped to the op
     const menu = document.createElement("div");
     menu.setAttribute("role", "menu");
     menu.dataset.state = state;
-    menu.innerHTML = '<div role="menuitem">Rename</div>';
+    menu.innerHTML = '<div role="menuitem"><span class="flex w-full"><span data-leading-icon-slot="menu" class="native-icon"></span><span>Rename</span></span></div>';
     document.body.append(menu);
     return menu;
   }
@@ -183,6 +183,8 @@ test("the chat role follows a delayed or rebuilt menu and stays scoped to the op
     menu.dataset.state = "open";
     await wait();
     assert.ok(item(menu));
+    assert.equal(item(menu)!.querySelector(".native-icon svg")?.getAttribute("width"), "16");
+    assert.equal(item(menu)!.querySelector(".w-full .truncate")?.textContent, "Department role…");
     menu.replaceChildren(menu.firstElementChild!);
     await wait();
     assert.ok(item(menu));

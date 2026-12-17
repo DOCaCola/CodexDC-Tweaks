@@ -258,23 +258,13 @@ function createProjectColors(api, doc, initial, save) {
     const observer = new win.MutationObserver(records => {
       for (const record of records) {
         if (record.type === "attributes") {
-          if (record.attributeName === "data-state") {
-            attachMenu(record.target);
-            continue;
-          }
           if (rows.has(record.target)) {
             dirty.add(record.target);
             schedule();
           } else scan(record.target);
         } else {
-          const menu = record.target.nodeType === 1 && record.target.closest(OPEN_MENU);
-          if (menu) {
-            attachMenu(menu);
-            continue;
-          }
           for (const node of record.addedNodes) {
             scan(node);
-            for (const menu of matching(node, OPEN_MENU)) attachMenu(menu);
           }
           const thread = record.target.nodeType === 1 && record.target.closest(THREAD);
           if (thread && !thread.closest(GROUP)) { dirtyConversations.add(thread); schedule(); }
@@ -290,12 +280,11 @@ function createProjectColors(api, doc, initial, save) {
       attributeFilter: [
         "data-app-action-sidebar-project-id", "data-app-action-sidebar-project-row",
         "data-app-action-sidebar-project-label", "data-sidebar-project-kind", "data-sidebar-project-container-id",
-        "data-app-action-sidebar-thread-id", "data-app-action-sidebar-thread-row", "data-state",
+        "data-app-action-sidebar-thread-id", "data-app-action-sidebar-thread-row",
       ],
     });
     sidebars.set(root, observer);
     scan(root);
-    for (const menu of root.querySelectorAll(OPEN_MENU)) attachMenu(menu);
   }
   function setColor(key, color, refreshSettings = true) {
     colors = { ...colors };
@@ -560,23 +549,26 @@ function createProjectColors(api, doc, initial, save) {
       return;
     }
     if (existing?.isConnected) return;
-    const surface = menu.closest("[data-native-menu-surface]");
-    const header = surface?.closest(HEADER);
-    if (!surface?.hasAttribute("data-native-menu-root") || !header) return;
+    // Radix portals live under document.body. The trigger, not the location
+    // of the menu, identifies the project in both desktop menu layouts.
     const trigger = doc.getElementById(menu.getAttribute("aria-labelledby"));
-    if (!trigger?.matches("button[aria-haspopup='menu']") || !header.contains(trigger)) return;
-    const template = menu.querySelector("button[role='menuitem']:not([aria-haspopup]):not(:disabled)");
-    const templateContent = template?.querySelector("[data-menu-row-content]");
-    if (!templateContent) return; // Codex can populate the open menu asynchronously.
+    const header = trigger?.closest(HEADER);
+    if (!header?.closest(SIDEBAR) || !trigger.matches("button[aria-haspopup='menu']")) return;
+    const surface = menu.closest("[data-native-menu-root]");
+    const items = [...menu.querySelectorAll('[role="menuitem"]')].filter(item => item.closest('[role="menu"]') === menu);
+    // The edit accelerator is independent of the UI language.
+    const edit = items.find(item => item.getAttribute("aria-keyshortcuts") === "E");
+    const template = edit ?? items.find(item => !item.matches("[aria-haspopup],:disabled"));
+    const slot = template?.querySelector("[data-leading-icon-slot]");
+    const templateContent = slot?.parentElement ?? template?.querySelector("[data-menu-row-content]");
+    if (!templateContent) return;
 
     const button = doc.createElement("button");
     button.type = "button";
     button.className = `${template.className} codexdc-project-color-menu`;
     button.setAttribute("role", "menuitem");
     button.tabIndex = -1;
-    const content = doc.createElement("div");
-    content.className = templateContent.className;
-    content.setAttribute("data-menu-row-content", "true");
+    const content = templateContent.cloneNode(false);
     const icon = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
     icon.setAttribute("aria-hidden", "true");
     icon.setAttribute("width", "16");
@@ -585,18 +577,33 @@ function createProjectColors(api, doc, initial, save) {
     icon.setAttribute("class", "shrink-0 opacity-75 group-focus:opacity-100 group-hover:opacity-100");
     icon.innerHTML = '<path d="M8 1.5a6.5 6.5 0 1 0 0 13h1a1.5 1.5 0 0 0 1.1-2.5c-.4-.5 0-1.3.7-1.3h.7a3 3 0 0 0 3-3A6.3 6.3 0 0 0 8 1.5Z" fill="none" stroke="currentColor"/><g fill="currentColor"><circle cx="4.5" cy="6" r="1"/><circle cx="7" cy="4" r="1"/><circle cx="10" cy="4.5" r="1"/><circle cx="12" cy="7" r="1"/></g>';
     const label = doc.createElement("span");
-    label.className = "flex-1 min-w-0 truncate";
+    label.className = "truncate";
     label.textContent = "Project color…";
-    content.append(icon, label);
-    button.append(content);
+    if (slot) {
+      const leading = slot.cloneNode(false);
+      leading.append(icon);
+      content.append(leading);
+    } else content.append(icon);
+    content.append(label);
+    let wrapper = content;
+    for (let parent = templateContent.parentElement; parent !== template; parent = parent.parentElement) {
+      const outer = parent.cloneNode(false);
+      outer.append(wrapper);
+      wrapper = outer;
+    }
+    button.append(wrapper);
     button.addEventListener("click", () => {
-      // The stock popover handles this button like its other menu items,
-      // including closing the menu and returning focus to its trigger.
+      if (!surface) {
+        menu.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        win.requestAnimationFrame(() => { if (!stopped && header.isConnected) openProjectColor(header); });
+        return;
+      }
       surface.addEventListener("toggle", event => {
         if (event.newState === "closed") openProjectColor(header);
       }, { once: true });
     });
-    menu.append(button);
+    if (edit && items.at(-1) !== edit) edit.after(button);
+    else template.before(button);
     menuItems.set(menu, button);
   }
   const bodyObserver = new win.MutationObserver(records => {
@@ -608,16 +615,24 @@ function createProjectColors(api, doc, initial, save) {
       }
     }
     for (const record of records) {
+      if (record.type === "attributes") {
+        if (record.target.matches('[role="menu"]')) attachMenu(record.target);
+        continue;
+      }
+      const menu = record.target.closest?.(OPEN_MENU);
+      if (menu) attachMenu(menu);
       for (const node of record.addedNodes) {
         for (const root of matching(node, SIDEBAR)) attachSidebar(root);
+        for (const popup of matching(node, OPEN_MENU)) attachMenu(popup);
       }
     }
     for (const [menu, button] of menuItems) {
       if (!button.isConnected) menuItems.delete(menu);
     }
   });
-  bodyObserver.observe(doc.body, { subtree: true, childList: true });
+  bodyObserver.observe(doc.body, { subtree: true, childList: true, attributeFilter: ["data-state"] });
   for (const root of doc.querySelectorAll(SIDEBAR)) attachSidebar(root);
+  for (const menu of doc.querySelectorAll(OPEN_MENU)) attachMenu(menu);
   if (frame !== null) {
     // Paint an already-mounted sidebar immediately on a Store hot reload.
     // Background windows may not receive another animation frame until shown.
