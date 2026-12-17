@@ -47,7 +47,21 @@ function automaticColor(key) {
 }
 
 function styleText() {
+  // Desktop ships browser-only hover utilities. Include shortcuts above the
+  // scroller and keep interaction feedback independent of project membership.
+  const row = `:root[data-codex-window-type="electron"] :is([data-sidebar-navigation-root], ${SIDEBAR})
+    :is([data-sidebar-destination], [data-sidebar-cycle-item], [data-app-action-sidebar-project-row],
+        [data-app-action-sidebar-thread-row]):not(:disabled, [aria-disabled="true"], [data-file-drop-active="true"])`;
   return `
+/* Keep the theme's ink and contrast. Selection wins while the pointer is over it. */
+@media (hover: hover) {
+  ${row}:hover {
+    background-color: rgb(from var(--color-background-secondary-ghost-hover) r g b / calc(alpha + 0.04));
+  }
+}
+${row}:is([aria-current="page"], [data-app-action-sidebar-thread-selected="true"]) {
+  background-color: rgb(from var(--color-background-secondary-ghost-hover) r g b / calc(alpha + 0.12));
+}
 ${PALETTE.map(([id, , value]) => `[${COLOR}="${id}"] { --codexdc-project-accent: ${value}; }`).join("\n")}
 [${COLOR}][${TINT}] {
   /* Layer the tint over the native background without replacing row states. */

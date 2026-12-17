@@ -1,8 +1,8 @@
 {
   "id": "local.project-colors",
   "name": "Project Colors",
-  "version": "0.4.2",
-  "description": "Color project folders, titles and conversations in Activity, Recents and Pinned, with optional background tints. Choose presets or custom colors from the project menu or tweak settings.",
+  "version": "0.4.3",
+  "description": "Color project folders and conversations with presets, custom colors and optional background tints. Restore hover feedback and strengthen selection highlights across the desktop sidebar.",
   "iconUrl": "./icon.png",
   "scope": "both",
   "main": "index.js",

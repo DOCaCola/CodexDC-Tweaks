@@ -104,6 +104,54 @@ function recentThread(doc: Document, id: string, projectId: string | null, { pin
   return node;
 }
 
+test("Desktop sidebar highlights follow theme contrast independently of project tints", () => {
+  const h = setup({ tintBackgrounds: false });
+  try {
+    const root = h.doc.documentElement;
+    root.dataset.codexWindowType = "electron";
+    const nav = h.doc.createElement("nav");
+    nav.setAttribute("data-sidebar-navigation-root", "");
+    const shortcut = h.doc.createElement("button");
+    shortcut.setAttribute("data-sidebar-destination", "plugins");
+    nav.append(shortcut);
+    h.doc.body.append(nav);
+    const thread = recentThread(h.doc, "one", null);
+    h.sidebar.append(thread);
+    const sheet = h.doc.querySelector<HTMLStyleElement>("#codexdc-project-colors-style")!.sheet!;
+    const rules = Array.from(sheet.cssRules);
+    const media = rules.find(rule => rule instanceof h.dom.window.CSSMediaRule && rule.conditionText === "(hover: hover)") as CSSMediaRule;
+    const hover = media.cssRules[0] as CSSStyleRule;
+    const selected = rules.find(rule => rule instanceof h.dom.window.CSSStyleRule && rule.selectorText.includes("aria-current")) as CSSStyleRule;
+    assert.ok(rules.indexOf(selected) > rules.indexOf(media), "selection takes precedence over hover");
+    for (const [rule, boost] of [[hover, 0.04], [selected, 0.12]] as const) {
+      assert.equal(rule.style.backgroundColor, `rgb(from var(--color-background-secondary-ghost-hover) r g b / calc(alpha + ${boost}))`);
+      assert.equal(rule.style.getPropertyValue("background-image"), "");
+    }
+    for (const row of [shortcut, h.first.header, thread]) {
+      row.dispatchEvent(new h.dom.window.MouseEvent("mouseover", { bubbles: true }));
+      assert.ok(row.matches(hover.selectorText));
+      assert.equal(row.matches(selected.selectorText), false);
+      row.setAttribute("aria-current", "page");
+      assert.ok(row.matches(selected.selectorText));
+      row.removeAttribute("aria-current");
+    }
+    thread.setAttribute("data-app-action-sidebar-thread-selected", "true");
+    assert.ok(thread.matches(selected.selectorText));
+    for (const attr of ["aria-disabled", "data-file-drop-active"]) {
+      thread.setAttribute(attr, "true");
+      assert.equal(thread.matches(hover.selectorText), false);
+      assert.equal(thread.matches(selected.selectorText), false);
+      thread.removeAttribute(attr);
+    }
+    h.doc.body.append(thread);
+    assert.equal(thread.matches(selected.selectorText), false);
+    h.sidebar.append(thread);
+    root.dataset.codexWindowType = "browser";
+    assert.equal(thread.matches(hover.selectorText), false);
+    assert.equal(thread.matches(selected.selectorText), false);
+  } finally { h.cleanup(); }
+});
+
 test("Recents and pinned threads inherit saved project colors without mounted project headings", async () => {
   const h = setup({ projectColors: { [key("/work/one")]: "#1256ab", [key("ssh", "remote")]: "purple" } });
   try {

@@ -6,8 +6,11 @@ are optional. Projects are uncolored by default. Choose None, Auto, or
 Blue, Green, Yellow, Red, Pink, Purple, Gray, or **Custom…** from **Project color…** in its
 context/overflow menu or from the tweak's settings.
 
-Background tints layer over the app's native row backgrounds, preserving hover,
-selection, keyboard focus, and open-menu highlights in Activity and Recents.
+On Desktop, sidebar shortcuts, project headers and conversations show a hover
+background and a stronger selection highlight. Both follow the theme's foreground
+color and contrast, even for uncolored projects and when background tints are off.
+Optional project tints layer over these highlights. Keyboard focus outlines and
+browser hover styles stay native.
 
 Custom uses the installed Appearance settings' hue/saturation picker and a
 six-digit hex field in a compact popup. The project dialog and tweak settings use
@@ -22,7 +25,7 @@ own lazy import of Appearance settings through the page's module runtime. Module
 and exports are discovered from their source and shape rather than pinned to a
 build hash or module ID.
 
-None restores the native project appearance. Auto explicitly enables a
+None removes the project's color and tint. Auto explicitly enables a
 deterministic color for that project.
 
 Manual choices use the app's project kind and ID, so renaming a project preserves
