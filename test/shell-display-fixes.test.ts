@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { JSDOM } from "jsdom";
 
 const require = createRequire(import.meta.url);
 const testDir = dirname(fileURLToPath(import.meta.url));
@@ -89,6 +90,33 @@ test("shell display caches normalized text values and handles React rewrites", (
   assert.equal(tweak.__test.normalizeTextNode(node), true);
   assert.equal(value, "pwd");
   assert.equal(writes, 2);
+});
+
+test("shell display cleans combined activity labels and keeps the command and timing intact", () => {
+  const dom = new JSDOM(`<div class="group/activity-header">
+    <span class="min-w-0 truncate"><span class="font-sans"></span></span>
+  </div><p></p>`);
+  const doc = dom.window.document;
+  const command = "cd dorsal-blend && cat > zones.py <<'PY' from pathlib i…";
+  const prefix = "export MSYSTEM=UCRT64 CHERE_INVOKING=1; ";
+  const text = doc.createTextNode(`Ran ${prefix}${command}`);
+  doc.querySelector(".font-sans")!.append(text);
+  assert.equal(tweak.__test.normalizeTextNode(text), true);
+  assert.equal(text.data, `Ran ${command}`);
+  for (const [label, suffix] of [["Running ", " for 2s"], ["Ausgeführt: ", " in 3s"], ["Command failed (", ")"]]) {
+    text.data = label + prefix + "pwd" + suffix;
+    assert.equal(tweak.__test.normalizeTextNode(text), true);
+    assert.equal(text.data, label + "pwd" + suffix);
+  }
+  for (const value of ["Ran echo " + prefix + "pwd", "Ran export PATH=/tmp; pwd"]) {
+    text.data = value;
+    assert.equal(tweak.__test.normalizeTextNode(text), false);
+    assert.equal(text.data, value);
+  }
+  const prose = doc.createTextNode("Ran " + prefix + command);
+  doc.querySelector("p")!.append(prose);
+  assert.equal(tweak.__test.normalizeTextNode(prose), false);
+  dom.window.close();
 });
 
 test("shell display collapses nested mutation roots", () => {

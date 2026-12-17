@@ -15,19 +15,24 @@ const pendingRoots = new Set();
 const workQueue = [];
 const normalizedValues = new WeakMap();
 
-function stripMsysPrefix(command) {
+function stripMsysPrefix(command, parent) {
   if (typeof command !== "string") return command;
 
   const exportIndex = command.indexOf("export ");
   if (exportIndex === -1) return command;
 
-  const trimmed = exportIndex === 0 ? command : command.trimStart();
-  if (!trimmed.startsWith("export ")) return command;
+  // Desktop formats the status, command and duration into a single text node.
+  // Only accept a leading status in activity summaries, never in prose or output.
+  const label = command.slice(0, exportIndex);
+  if (label.trim() && (
+    !parent?.closest('[class~="group/activity-header"] span.truncate')
+    || !/^(?:[\p{L}\p{M}]+[:：]?\s+|[\p{L}\p{M} ]+[:：(]\s*)$/u.test(label)
+  )) return command;
 
-  const separatorIndex = trimmed.indexOf(";");
+  const separatorIndex = command.indexOf(";", exportIndex);
   if (separatorIndex === -1) return command;
 
-  const prefix = trimmed.slice(7, separatorIndex).trim();
+  const prefix = command.slice(exportIndex + 7, separatorIndex).trim();
   if (!prefix) return command;
 
   for (const assignment of prefix.split(/\s+/)) {
@@ -36,7 +41,7 @@ function stripMsysPrefix(command) {
     }
   }
 
-  return trimmed.slice(separatorIndex + 1).trimStart();
+  return (label.trim() ? label : "") + command.slice(separatorIndex + 1).trimStart();
 }
 
 function normalizeTextNode(node) {
@@ -46,7 +51,7 @@ function normalizeTextNode(node) {
   const value = node.nodeValue;
   if (normalizedValues.get(node) === value) return false;
 
-  const normalized = stripMsysPrefix(value);
+  const normalized = stripMsysPrefix(value, node.parentElement);
   normalizedValues.set(node, normalized);
   if (normalized === value) return false;
 
