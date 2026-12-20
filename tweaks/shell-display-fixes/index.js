@@ -15,6 +15,17 @@ const pendingRoots = new Set();
 const workQueue = [];
 const normalizedValues = new WeakMap();
 
+const MSYS_BOOTSTRAP_VARIABLES = new Set(["MSYSTEM", "CHERE_INVOKING"]);
+const ASSIGNMENT = String.raw`[A-Za-z_][A-Za-z0-9_]*=(?:'[^'\n]*'|"[^"\n]*"|[^\s;'"])*`;
+// A leading `export` statement, ended by `;` or a line break as agents write it.
+const EXPORT_STATEMENT = new RegExp(`^export((?:[ \\t]+${ASSIGNMENT})+)[ \\t]*(;|\\r?\\n)`);
+const ASSIGNMENTS = new RegExp(ASSIGNMENT, "g");
+
+/**
+ * Removes the MSYS bootstrap assignments from a leading `export` statement.
+ * One-line activity summaries drop the whole statement, since it only sets up
+ * the environment. Other command text keeps the remaining assignments.
+ */
 function stripMsysPrefix(command, parent) {
   if (typeof command !== "string") return command;
 
@@ -24,24 +35,25 @@ function stripMsysPrefix(command, parent) {
   // Desktop formats the status, command and duration into a single text node.
   // Only accept a leading status in activity summaries, never in prose or output.
   const label = command.slice(0, exportIndex);
-  if (label.trim() && (
+  const summary = label.trim() !== "";
+  if (summary && (
     !parent?.closest('[class~="group/activity-header"] span.truncate')
     || !/^(?:[\p{L}\p{M}]+[:：]?\s+|[\p{L}\p{M} ]+[:：(]\s*)$/u.test(label)
   )) return command;
 
-  const separatorIndex = command.indexOf(";", exportIndex);
-  if (separatorIndex === -1) return command;
+  const rest = command.slice(exportIndex);
+  const statement = EXPORT_STATEMENT.exec(rest);
+  if (!statement) return command;
 
-  const prefix = command.slice(exportIndex + 7, separatorIndex).trim();
-  if (!prefix) return command;
+  const assignments = statement[1].match(ASSIGNMENTS);
+  const kept = assignments.filter((assignment) => !MSYS_BOOTSTRAP_VARIABLES.has(assignment.split("=")[0]));
+  if (kept.length === assignments.length) return command;
 
-  for (const assignment of prefix.split(/\s+/)) {
-    if (!assignment.startsWith("MSYSTEM=") && !assignment.startsWith("CHERE_INVOKING=")) {
-      return command;
-    }
-  }
-
-  return (label.trim() ? label : "") + command.slice(separatorIndex + 1).trimStart();
+  const remainder = rest.slice(statement[0].length).trimStart();
+  if (summary) return label + remainder;
+  if (kept.length === 0) return remainder;
+  const separator = statement[2] === ";" ? "; " : statement[2];
+  return `export ${kept.join(" ")}${separator}${remainder}`;
 }
 
 function normalizeTextNode(node) {

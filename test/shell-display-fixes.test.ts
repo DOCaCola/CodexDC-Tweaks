@@ -40,6 +40,23 @@ test("shell display strips supported MSYS bootstrap assignments", () => {
     tweak.__test.stripMsysPrefix("export MSYSTEM=UCRT64; uname -a"),
     "uname -a",
   );
+  assert.equal(
+    tweak.__test.stripMsysPrefix("export MSYSTEM=UCRT64 CHERE_INVOKING=1\ncd Vicky\nset -eu"),
+    "cd Vicky\nset -eu",
+  );
+});
+
+test("shell display keeps other exported variables in full command text", () => {
+  assert.equal(
+    tweak.__test.stripMsysPrefix(
+      "export MSYSTEM=UCRT64 CHERE_INVOKING=1 PYTHONUTF8=1 OPENBLAS_NUM_THREADS=2\ncd Vicky\nset -eu",
+    ),
+    "export PYTHONUTF8=1 OPENBLAS_NUM_THREADS=2\ncd Vicky\nset -eu",
+  );
+  assert.equal(
+    tweak.__test.stripMsysPrefix("export FOO='a b' MSYSTEM=UCRT64 BAR=\"c d\"; ls"),
+    "export FOO='a b' BAR=\"c d\"; ls",
+  );
 });
 
 test("shell display yields large or time-consuming batches", () => {
@@ -113,6 +130,11 @@ test("shell display cleans combined activity labels and keeps the command and ti
     assert.equal(tweak.__test.normalizeTextNode(text), false);
     assert.equal(text.data, value);
   }
+  // Agents also end the statement with a line break and export more variables.
+  // The one-line summary drops the whole environment setup.
+  text.data = "Ran export MSYSTEM=UCRT64 CHERE_INVOKING=1 PYTHONUTF8=1 OPENBLAS_NUM_THREADS=2\ncd Vicky\nset -eu in 4s";
+  assert.equal(tweak.__test.normalizeTextNode(text), true);
+  assert.equal(text.data, "Ran cd Vicky\nset -eu in 4s");
   const prose = doc.createTextNode("Ran " + prefix + command);
   doc.querySelector("p")!.append(prose);
   assert.equal(tweak.__test.normalizeTextNode(prose), false);
