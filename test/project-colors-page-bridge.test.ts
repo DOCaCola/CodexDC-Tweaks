@@ -8,14 +8,17 @@ const { installPageBridge } = require("../tweaks/project-colors/page-bridge.js")
 
 // A page-shaped Rspack runtime: React and react-dom/client are loaded, while
 // Appearance settings and the color picker arrive through a lazy import.
-function fakeRuntime({ React, Client, site = true }: { React: any, Client: any, site?: boolean }) {
+function fakeRuntime({ React, Client, site = true, settingLabel = false }: {
+  React: any, Client: any, site?: boolean, settingLabel?: boolean,
+}) {
+  const labelProp = settingLabel ? "settingLabel" : '"aria-label"';
   const Menu = { Section: "Section", RadioGroup: "RadioGroup", RadioItem: "RadioItem" };
   const Picker = () => null;
   const chunks: unknown[] = [];
   const lazy = {
     settings: 'settingsId(e,t,a){a.d(t,{$I:()=>y,GeneralSettings:()=>x});var n=a("jsx"),eH=a("button"),J=a("menu"),e5=a("colorful");'
-      + 'function x(){(0,n.jsx)(eH.vg,{"aria-label":c,className:"w-44",color:"outlineSurface",radius:"full",children:a});'
-      + '(0,n.jsxs)(eH.vg,{"aria-label":j,className:"w-full",color:"outlineSurface",radius:"full",children:[a,s]});'
+      + `function x(){(0,n.jsx)(eH.vg,{${labelProp}:c,className:"w-44",color:"outlineSurface",radius:"full",children:a});`
+      + `(0,n.jsxs)(eH.vg,{${labelProp}:j,className:"w-full",color:"outlineSurface",radius:"full",children:[a,s]});`
       + '(0,n.jsx)(J.ms.RadioItem,{value:"custom",onSelect:l});(0,n.jsx)(J.Ab,{align:"end",contentWidth:"menu",triggerButton:i});'
       + '(0,n.jsx)(e5.jI,{className:"h-34 w-34",color:y,onChange:h})}}',
     colorful: 'colorful(e,t,r){var n=r("react");function o(){}var D=1,N={};".react-colorful__saturation-pointer";'
@@ -195,7 +198,7 @@ test("native picker bridge does not mount after an async load is disabled", asyn
   } finally { dom.window.close(); }
 });
 
-test("native dropdown bridge sends selections, preserves its root and uses the dialog portal", async () => {
+test("native dropdown bridge supports settingLabel, sends selections and uses the dialog portal", async () => {
   const { dom, install, settle } = page('<dialog><div data-codexdc-color-select data-codexdc-color-value="none" aria-label="Project color"></div></dialog>');
   const node = dom.window.document.querySelector("[data-codexdc-color-select]")!;
   node.setAttribute("data-codexdc-color-options", JSON.stringify([["none", "None", null], ["custom", "Custom…", null]]));
@@ -204,6 +207,7 @@ test("native dropdown bridge sends selections, preserves its root and uses the d
   let tree: any;
   let selections = 0;
   const { runtime } = fakeRuntime({
+    settingLabel: true,
     React: {
       createElement(type: any, props: any, ...children: any[]) {
         if (typeof type === "function") return type(props);
@@ -226,6 +230,7 @@ test("native dropdown bridge sends selections, preserves its root and uses the d
       await settle();
     }
     await request();
+    assert.equal(node.getAttribute("data-codexdc-picker-state"), "ready");
     assert.equal(tree.type, "NativeDropdown");
     assert.equal(tree.props.triggerButton.type, "NativeTrigger");
     assert.equal(tree.props.triggerButton.props.radius, "full");

@@ -155,7 +155,7 @@ async function installPageBridge(enabled, loadModule = url => import(url)) {
       if (!value) throw new Error("Unsupported Appearance " + kind);
       return value;
     }
-    const Trigger = member(/\(0,[$\w]+\.jsxs\)\(([$\w]+)\.([$\w]+),\{"aria-label":[^{}]*?color:"outlineSurface"/, "dropdown trigger");
+    const Trigger = member(/\(0,[$\w]+\.jsxs\)\(([$\w]+)\.([$\w]+),\{(?:"aria-label"|settingLabel):[^{}]*?color:"outlineSurface"/, "dropdown trigger");
     const Menu = member(/\(0,[$\w]+\.jsx\)\(([$\w]+)\.([$\w]+)\.RadioItem,\{value:"custom"/, "dropdown menu");
     const Dropdown = member(/\(0,[$\w]+\.jsx\)\(([$\w]+)\.([$\w]+),\{align:"end",contentWidth:"menu",triggerButton:/, "dropdown");
     const pickerModules = [...new Set(imports.values())].filter(id => {
