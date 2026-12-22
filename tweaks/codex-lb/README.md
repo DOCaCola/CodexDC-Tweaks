@@ -44,8 +44,12 @@ window is left.
 Usage refreshes every minute while the main Codex window is visible, focused or
 not, and pauses while it is hidden or minimized. Returning to the window and
 opening the popover read fresh numbers unless the shown ones are only seconds
-old; the refresh button always does. Codex's own account usage keeps updating as
-before.
+old. The refresh button requests an immediate update. If a connection drops or
+the server reports a temporary error, the tweak keeps the last reading and
+retries the affected provider after one second and then four seconds. It skips
+these quick retries for authentication errors, rate limits and responses with
+a `Retry-After` header. The main log records the failure and the next successful
+read. Codex's own account usage keeps updating as before.
 
 Capabilities refresh at startup, when `config.toml` changes and every 15
 minutes. The desktop code is adjusted while it loads, so enabling the tweak takes

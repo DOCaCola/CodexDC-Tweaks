@@ -5,8 +5,8 @@ import test, { mock } from "node:test";
 import { JSDOM } from "jsdom";
 
 const require = createRequire(import.meta.url);
-const { createRegistry } = require("../tweaks/codex-lb/index.js").__test;
-const { STATE_KEY, createUsageController, isMainPage } = require("../tweaks/codex-lb/usage.js");
+const { createRegistry, providerUrl } = require("../tweaks/codex-lb/index.js").__test;
+const { STATE_KEY, createUsageController, fetchUsage, isMainPage } = require("../tweaks/codex-lb/usage.js");
 const { configureUsagePopover } = require("../tweaks/codex-lb/usage-popover.js");
 
 const quiet = { info() {}, warn() {}, error() {} };
@@ -195,6 +195,127 @@ test("a failed read keeps the last reading next to the error", async () => {
   assert.equal(shown.error, "HTTP 502");
   assert.deepEqual(shown.snapshot, { object: "codex_lb.usage", pools: [], today: null });
   await controller.stop();
+});
+
+test("retries a closed connection twice, keeps the reading, and logs one recovery", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const { host, states, signal } = fakeHost();
+  const log = { info: t.mock.fn(), warn: t.mock.fn(), error: t.mock.fn() };
+  const reads: string[] = [];
+  const controller = createUsageController({
+    host, log, queues: new WeakMap(),
+    load: async ({ id }: typeof provider) => {
+      reads.push(id);
+      if (id === provider.id && [2, 3].includes(reads.filter(r => r === id).length)) {
+        throw new Error("net::ERR_CONNECTION_CLOSED");
+      }
+      return { reading: reads.length };
+    },
+  });
+  await controller.update([provider, { ...provider, id: "second" }], provider.id);
+  await settle();
+  const original = states.at(-1).providers[0];
+  t.mock.timers.tick(60_000);
+  await settle();
+  assert.deepEqual(states.at(-1).providers[0], { ...original, error: "net::ERR_CONNECTION_CLOSED" });
+  signal("refresh");
+  await settle();
+  t.mock.timers.tick(999);
+  await settle();
+  assert.equal(reads.length, 4);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(reads.length, 5);
+  t.mock.timers.tick(3999);
+  await settle();
+  assert.equal(reads.length, 5);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.deepEqual(reads, ["codex-lb", "second", "codex-lb", "second", "codex-lb", "codex-lb"]);
+  const recovered = states.at(-1).providers[0];
+  assert.equal(recovered.snapshot.reading, 6);
+  assert.equal(recovered.error, null);
+  assert.notEqual(recovered.fetchedAt, original.fetchedAt);
+  assert.equal(log.warn.mock.callCount(), 1);
+  assert.equal(log.info.mock.callCount(), 1);
+  assert.match(String(log.info.mock.calls[0].arguments[0]), /usage recovered for provider codex-lb/);
+  await controller.stop();
+});
+
+test("limits retries to transient usage responses and resumes regular polling", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  for (const [status, retryAfter, expected] of [[502, false, 3], [503, true, 1], [401, false, 1],
+    [429, false, 1], [200, false, 1]] as const) {
+    const { host, states } = fakeHost();
+    const fetch = t.mock.fn(async () => new Response("{}", {
+      status, headers: retryAfter ? { "Retry-After": "30" } : {},
+    }));
+    const controller = createUsageController({
+      host, log: quiet, queues: new WeakMap(),
+      load: (p: typeof provider, since: Date, signal: AbortSignal) => fetchUsage(fetch, providerUrl, p, since, signal),
+    });
+    await controller.update([provider], provider.id);
+    await settle();
+    for (const wait of [1000, 4000, 54000]) {
+      t.mock.timers.tick(wait);
+      await settle();
+    }
+    assert.equal(fetch.mock.callCount(), expected, "HTTP " + status);
+    assert.equal(states.at(-1).refreshing, false);
+    assert.equal(states.at(-1).providers[0].error, status === 200 ? "not a codex-lb usage document" : "HTTP " + status);
+    t.mock.timers.tick(6000);
+    await settle();
+    assert.equal(fetch.mock.callCount(), expected + 1);
+    await controller.stop();
+  }
+});
+
+test("minimizing or stopping prevents a delayed retry", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const { host, window, signal } = fakeHost();
+  const load = t.mock.fn(async () => { throw new Error("net::ERR_CONNECTION_RESET"); });
+  const controller = createUsageController({ host, log: quiet, queues: new WeakMap(), load });
+  await controller.update([provider], provider.id);
+  await settle();
+  window.minimized = true;
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(load.mock.callCount(), 1);
+  window.minimized = false;
+  signal("refresh");
+  await settle();
+  assert.equal(load.mock.callCount(), 2);
+  await controller.stop();
+  t.mock.timers.tick(120_000);
+  await settle();
+  assert.equal(load.mock.callCount(), 2);
+});
+
+test("replacing a provider aborts its read and discards late results even under the same ID", async t => {
+  const { host, states, signal } = fakeHost();
+  const pending = Promise.withResolvers<object>();
+  const signals: AbortSignal[] = [];
+  const controller = createUsageController({
+    host, log: quiet, queues: new WeakMap(),
+    load: async (_p: typeof provider, _since: Date, abort: AbortSignal) => {
+      signals.push(abort);
+      if (signals.length === 2) return pending.promise;
+      if (signals.length === 3) throw new Error("HTTP 401");
+      return { reading: 1 };
+    },
+  });
+  t.after(() => controller.stop());
+  await controller.update([provider], provider.id);
+  await settle();
+  signal("refresh");
+  await settle();
+  await controller.update([{ ...provider, headers: { "X-Account": "other" } }], provider.id);
+  await settle();
+  assert.equal(signals[1].aborted, true);
+  pending.resolve({ reading: 2 });
+  await settle();
+  assert.equal(states.at(-1).providers[0].snapshot, null);
+  assert.equal(states.at(-1).providers[0].error, "HTTP 401");
 });
 
 const SNAPSHOT = {

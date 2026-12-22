@@ -270,7 +270,7 @@ function start(api) {
     host,
     log: api.log,
     queues: (globalThis[USAGE_QUEUES] ??= new WeakMap()),
-    load: (provider, since) => fetchUsage(fetch, providerUrl, provider, since),
+    load: (provider, since, signal) => fetchUsage(fetch, providerUrl, provider, since, signal),
   });
   const updateUsage = () => {
     void usage.update(registry.providers("usage"), registry.defaultProvider());
