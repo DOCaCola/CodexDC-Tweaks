@@ -20,7 +20,7 @@ function project(doc: Document, id: string, name = "Same name", kind = "local") 
   header.setAttribute("data-app-action-sidebar-project-row", "");
   header.setAttribute("data-app-action-sidebar-project-id", id);
   header.setAttribute("data-app-action-sidebar-project-label", name);
-  header.innerHTML = `<span data-sidebar-project-drop-zone="project-icon"><svg></svg></span><span id="project-label-${kind}-${id}"><span class="select-none" data-marquee-text></span></span><button class="Button-native" aria-label="More" aria-haspopup="menu"><span class="ButtonInner-native"></span></button>`;
+  header.innerHTML = `<span data-sidebar-project-drop-zone="project-icon"><svg></svg></span><span id="project-label-${kind}-${id}"><span class="min-w-0 flex-1 truncate select-none"></span></span><button class="Button-native" aria-label="More" aria-haspopup="menu"><span class="ButtonInner-native"></span></button>`;
   header.querySelector(".select-none")!.textContent = name;
   group.append(header);
   return { group, header };
@@ -512,7 +512,16 @@ test("the inline project menu opens in place without inheriting the folder color
     assert.equal(item.querySelector("[data-menu-row-content]")!.className, "native-menu-content");
     const style = h.doc.querySelector<HTMLStyleElement>("#codexdc-project-colors-style")!;
     const rule = Array.from(style.sheet!.cssRules).find(rule => "selectorText" in rule && String(rule.selectorText).includes("codexdc-project-preview-title")) as CSSStyleRule;
-    assert.ok(h.first.header.querySelector(".select-none")!.matches(rule.selectorText));
+    const label = h.first.header.querySelector("span[id]")!;
+    // Codex renders the name directly, inside a RowTitle wrapper, or in a marquee.
+    for (const markup of [
+      '<span class="truncate select-none text-codex-description">Name</span>',
+      '<span class="contents"><span draggable="false" class="truncate select-none">Name</span></span>',
+      '<span class="select-none" data-marquee-text>Name</span>',
+    ]) {
+      label.innerHTML = markup;
+      assert.ok(label.querySelector(".select-none")!.matches(rule.selectorText), markup);
+    }
     assert.equal(menu.querySelector(".native-menu-row")!.matches(rule.selectorText), false);
     assert.equal(item.matches(rule.selectorText), false);
 

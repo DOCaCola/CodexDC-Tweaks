@@ -1,7 +1,7 @@
 {
   "id": "local.project-colors",
   "name": "Project Colors",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "description": "Color project folders and conversations with presets, custom colors and optional background tints. Restore hover feedback and strengthen selection highlights across the desktop sidebar.",
   "iconUrl": "./icon.png",
   "scope": "both",

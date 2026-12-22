@@ -71,7 +71,7 @@ ${PALETTE.map(([id, , value]) => `[${COLOR}="${id}"] { --codexdc-project-accent:
   );
   border-radius: 8px;
 }
-[${COLOR}] [${TITLE}] :is(span[id] > [data-marquee-text], .codexdc-project-preview-title):not([data-native-menu-surface] *),
+[${COLOR}] [${TITLE}] :is(span[id] .select-none, .codexdc-project-preview-title):not([data-native-menu-surface] *),
 [${COLOR}] [${TITLE}] ${PROJECT_ICON}:not(button *, [data-native-menu-surface] *) {
   color: color-mix(in srgb, var(--codexdc-project-accent) 80%, var(--color-text));
 }
