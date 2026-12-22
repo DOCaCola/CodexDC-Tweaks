@@ -122,14 +122,16 @@ test("Desktop sidebar highlights follow theme contrast independently of project 
     const media = rules.find(rule => rule instanceof h.dom.window.CSSMediaRule && rule.conditionText === "(hover: hover)") as CSSMediaRule;
     const hover = media.cssRules[0] as CSSStyleRule;
     const selected = rules.find(rule => rule instanceof h.dom.window.CSSStyleRule && rule.selectorText.includes("aria-current")) as CSSStyleRule;
+    // jsdom has no pointer state, so check which rows the hover rule targets.
+    assert.match(hover.selectorText, /:hover$/);
+    const hoverTarget = hover.selectorText.replace(/:hover$/, "");
     assert.ok(rules.indexOf(selected) > rules.indexOf(media), "selection takes precedence over hover");
     for (const [rule, boost] of [[hover, 0.04], [selected, 0.12]] as const) {
       assert.equal(rule.style.backgroundColor, `rgb(from var(--color-background-secondary-ghost-hover) r g b / calc(alpha + ${boost}))`);
       assert.equal(rule.style.getPropertyValue("background-image"), "");
     }
     for (const row of [shortcut, h.first.header, thread]) {
-      row.dispatchEvent(new h.dom.window.MouseEvent("mouseover", { bubbles: true }));
-      assert.ok(row.matches(hover.selectorText));
+      assert.ok(row.matches(hoverTarget));
       assert.equal(row.matches(selected.selectorText), false);
       row.setAttribute("aria-current", "page");
       assert.ok(row.matches(selected.selectorText));
@@ -139,7 +141,7 @@ test("Desktop sidebar highlights follow theme contrast independently of project 
     assert.ok(thread.matches(selected.selectorText));
     for (const attr of ["aria-disabled", "data-file-drop-active"]) {
       thread.setAttribute(attr, "true");
-      assert.equal(thread.matches(hover.selectorText), false);
+      assert.equal(thread.matches(hoverTarget), false);
       assert.equal(thread.matches(selected.selectorText), false);
       thread.removeAttribute(attr);
     }
@@ -147,7 +149,7 @@ test("Desktop sidebar highlights follow theme contrast independently of project 
     assert.equal(thread.matches(selected.selectorText), false);
     h.sidebar.append(thread);
     root.dataset.codexWindowType = "browser";
-    assert.equal(thread.matches(hover.selectorText), false);
+    assert.equal(thread.matches(hoverTarget), false);
     assert.equal(thread.matches(selected.selectorText), false);
   } finally { h.cleanup(); }
 });
