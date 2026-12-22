@@ -4,6 +4,7 @@ const Module = require("node:module");
 const { existsSync, readFileSync, readdirSync, realpathSync, watch } = require("node:fs");
 const { homedir } = require("node:os");
 const { basename, dirname, join } = require("node:path");
+const { setTimeout: delay } = require("node:timers/promises");
 const { parse } = require("./vendor/smol-toml.cjs");
 const { FEATURES, patchFeature, patchSource } = require("./features.js");
 const { discoverGates, createGateController } = require("./gates.js");
@@ -16,6 +17,7 @@ const USAGE_QUEUES = Symbol.for("codexdc.codex-lb.usage-queues");
 const REFRESH_INTERVAL_MS = 15 * 60 * 1000;
 const PROBE_TIMEOUT_MS = 10_000;
 const CONFIG_DEBOUNCE_MS = 1_000;
+const POLICY_RETRY_MS = 500;
 
 function codexConfigPath(env) {
   return join(env.CODEX_HOME || join(homedir(), ".codex"), "config.toml");
@@ -52,6 +54,22 @@ function defaultProviderId(config) {
 }
 
 class TransientProbeError extends Error {}
+
+// Codex blocks every request while it loads its network policy, which happens
+// at startup and after account changes. A blocked request is repeated until the
+// policy admits it or the caller's signal ends the wait.
+async function fetchWhenAllowed(fetch, url, init) {
+  for (;;) {
+    try {
+      return await fetch(url, init);
+    } catch (error) {
+      if (error.message !== "net::ERR_BLOCKED_BY_CLIENT") throw error;
+      await delay(POLICY_RETRY_MS, undefined, { signal: init.signal }).catch(() => {
+        throw error;
+      });
+    }
+  }
+}
 
 function isCapability(entry) {
   return typeof entry?.id === "string" && Array.isArray(entry.models) && entry.models.every((model) => typeof model === "string");
@@ -222,7 +240,7 @@ function start(api) {
   const env = process.env;
   const configPath = codexConfigPath(env);
   const appPath = host.app.getAppPath();
-  const fetch = (url, init) => host.net.fetch(url, init);
+  const fetch = (url, init) => fetchWhenAllowed((...args) => host.net.fetch(...args), url, init);
   const registry = createRegistry({
     fetch,
     readConfig: () => {
@@ -305,5 +323,5 @@ function stop() {
 module.exports = {
   start,
   stop,
-  __test: { codexConfigPath, customProviders, providerUrl, defaultProviderId, probeProvider, createRegistry, installBundlePatch },
+  __test: { codexConfigPath, customProviders, providerUrl, defaultProviderId, fetchWhenAllowed, probeProvider, createRegistry, installBundlePatch },
 };

@@ -8,7 +8,7 @@ import test from "node:test";
 
 const require = createRequire(import.meta.url);
 const { FEATURES, patchSource } = require("../tweaks/codex-lb/features.js");
-const { customProviders, providerUrl, defaultProviderId, createRegistry, installBundlePatch } = require("../tweaks/codex-lb/index.js").__test;
+const { customProviders, providerUrl, defaultProviderId, fetchWhenAllowed, createRegistry, installBundlePatch } = require("../tweaks/codex-lb/index.js").__test;
 const { discoverGates } = require("../tweaks/codex-lb/gates.js");
 const { configureFeatureGates } = require("../tweaks/codex-lb/feature-gates.js");
 const { parse } = require("../tweaks/codex-lb/vendor/smol-toml.cjs");
@@ -161,6 +161,31 @@ function response(status: number, body?: unknown) {
     },
   };
 }
+
+test("requests wait while Codex loads its network policy", async () => {
+  const blocked = new Error("net::ERR_BLOCKED_BY_CLIENT");
+  let calls = 0;
+  const signal = AbortSignal.timeout(10_000);
+  const answer = await fetchWhenAllowed(async (url: string, init: any) => {
+    assert.equal(url, "https://lb.example/usage");
+    assert.equal(init.signal, signal);
+    if (++calls === 1) throw blocked;
+    return "allowed";
+  }, "https://lb.example/usage", { signal });
+  assert.equal(answer, "allowed");
+  assert.equal(calls, 2);
+
+  // A policy that never admits the request reports the block when time is up.
+  await assert.rejects(
+    fetchWhenAllowed(async () => { throw blocked; }, "https://lb.example/usage", { signal: AbortSignal.timeout(50) }),
+    blocked,
+  );
+
+  calls = 0;
+  const offline = new Error("net::ERR_NAME_NOT_RESOLVED");
+  await assert.rejects(fetchWhenAllowed(async () => { calls++; throw offline; }, "https://lb.example/usage", { signal }), offline);
+  assert.equal(calls, 1);
+});
 
 test("only providers that identify as codex-lb gain capabilities, per model", async () => {
   const document = {
