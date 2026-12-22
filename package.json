@@ -6,9 +6,11 @@
   "license": "MIT",
   "scripts": {
     "test": "node --import tsx --test test/*.test.ts",
-    "catalog": "node scripts/catalog.mjs"
+    "catalog": "node scripts/catalog.mjs",
+    "test:usage-desktop": "node --experimental-vm-modules --import tsx test/usage-lock-override.test.ts --desktop"
   },
   "devDependencies": {
+    "@electron/asar": "4.3.4",
     "@tanstack/query-core": "5.108.9",
     "jotai": "3.1.1",
     "jsdom": "31.3.0",

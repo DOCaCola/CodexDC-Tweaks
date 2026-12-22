@@ -21,8 +21,8 @@ and Work usage lock on chat input, and suppresses the usage-exhaustion notice an
 automatic reset offer. It also hides sidebar usage-remaining, reset-time, credit,
 and upgrade warning cards, and replaces the navigation rail's out-of-usage
 indicator with the neutral usage gauge while keeping the remaining quota and
-credit details in its menu. It also hides the full English ìYouíre out of usage
-untilÖî banner. Switching it off restores the original behavior.
+credit details in its menu. It also hides the English ‚ÄúYou‚Äôre out of usage
+until‚Ä¶‚Äù banner. Switching it off restores the original behavior.
 It applies to open and newly opened app windows without restarting the backend.
 Provider usage limits still apply.
 
@@ -50,5 +50,19 @@ silently replaced. CodexDC app maintenance is independent of these tweaks.
 Use Node 24, `npm ci`, then `npm test`.
 After committing source, `npm run catalog` generates `dist/index.json`.
 The catalog workflow tests and publishes that file as the `catalog` release asset.
+
+### Checking Usage Lock Override against Desktop
+
+Run the following command with a trusted local Desktop build. The check loads
+the bundled signal and query modules, verifies the usage selectors and Reserve
+layer, and exercises refresh, subscription and teardown with synthetic usage
+data. It runs offline and leaves the installed app untouched.
+
+```sh
+npm run test:usage-desktop -- "$HOME/Applications/CodexDC.app/Contents/Resources/webview.asar"
+```
+
+On other platforms, pass the path to the app's `resources/webview.asar`.
+The regular test suite uses fixtures and runs without Desktop installed.
 
 See [NOTICE.md](NOTICE.md) and [LICENSE](LICENSE) for attribution.

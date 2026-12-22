@@ -22,10 +22,31 @@ function createController(host, log, queues) {
   const pages = new Map();
   let active = true;
 
+  // The initial injection often precedes the app's lazy usage modules. Follow
+  // startup without blocking the per-window queue used for stop and reload.
+  function report(contents, result, attempts = 30) {
+    const page = pages.get(contents);
+    if (!active || !page) return;
+    const details = { window: contents.id, ...result };
+    if (result.status === "failed") return log.error("Usage lock override failed", details);
+    if (result.status !== "waiting") return log.info("Usage lock override", details);
+    if (!attempts) return log.warn("Usage lock override still waiting", details);
+    page.timer = setTimeout(async () => {
+      if (contents.isDestroyed() || !isAppPage(contents.getURL())) return;
+      try {
+        const status = await contents.executeJavaScript(`globalThis[${JSON.stringify(STATE_KEY)}]?.status()`);
+        if (status && pages.get(contents) === page) report(contents, status, attempts - 1);
+      } catch (error) {
+        if (active && !contents.isDestroyed()) log.error("Usage lock override status check failed", error);
+      }
+    }, 1000);
+  }
+
   function enqueue(contents, enabled) {
+    const page = pages.get(contents);
     const previous = queues.get(contents) ?? Promise.resolve();
     const next = previous.catch(() => {}).then(async () => {
-      if (contents.isDestroyed() || !isAppPage(contents.getURL()) || (enabled && !active)) return;
+      if (contents.isDestroyed() || !isAppPage(contents.getURL()) || (enabled && page !== pages.get(contents))) return;
       const noticeArgs = JSON.stringify({ key: NOTICE_KEY, owner, enabled });
       try {
         const status = await contents.executeJavaScript(`(${configureUsageResetNotice})(${noticeArgs})`);
@@ -33,10 +54,10 @@ function createController(host, log, queues) {
       } catch (error) {
         if (!contents.isDestroyed()) log.error("Usage reset notice suppression failed", error);
       }
-      if (contents.isDestroyed() || !isAppPage(contents.getURL()) || (enabled && !active)) return;
+      if (contents.isDestroyed() || !isAppPage(contents.getURL()) || (enabled && page !== pages.get(contents))) return;
       const args = JSON.stringify({ key: STATE_KEY, owner, enabled });
       const result = await contents.executeJavaScript(`(${configureUsageLocks})(${args}, ${findUsageModules})`);
-      if (enabled) log.info("Usage lock override", { window: contents.id, ...result });
+      if (enabled && page === pages.get(contents)) report(contents, result);
     }).catch((error) => {
       if (!contents.isDestroyed()) log.error("Usage lock override failed", error);
     });
@@ -46,9 +67,15 @@ function createController(host, log, queues) {
 
   function attach(contents) {
     if (pages.has(contents)) return;
-    const ready = () => { void enqueue(contents, true); };
-    const destroyed = () => { pages.delete(contents); };
-    pages.set(contents, { ready, destroyed });
+    const ready = () => {
+      clearTimeout(pages.get(contents)?.timer);
+      pages.set(contents, { ready, destroyed });
+      void enqueue(contents, true);
+    };
+    const destroyed = () => {
+      clearTimeout(pages.get(contents).timer);
+      pages.delete(contents);
+    };
     contents.on("dom-ready", ready);
     contents.once("destroyed", destroyed);
     ready();
@@ -63,7 +90,8 @@ function createController(host, log, queues) {
       active = false;
       host.app.removeListener("web-contents-created", created);
       const pending = [];
-      for (const [contents, { ready, destroyed }] of pages) {
+      for (const [contents, { ready, destroyed, timer }] of pages) {
+        clearTimeout(timer);
         contents.removeListener("dom-ready", ready);
         contents.removeListener("destroyed", destroyed);
         pending.push(enqueue(contents, false));

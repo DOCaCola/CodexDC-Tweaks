@@ -330,44 +330,96 @@ function signalGraph() {
   };
 }
 
-test("updates mounted signal readers and keeps the query snapshot contract", async () => {
-  const p = page(featureClient().client);
-  const graph = signalGraph();
+function snapshotApi() {
+  const metadata = new WeakMap();
+  return {
+    createSubscriberSignal() {},
+    getMetadata: (value: object) => metadata.get(value),
+    createSnapshot(result: object, options: any) {
+      const view = options.view ? options.view(result) : result;
+      const snapshot = new Proxy(options.trackResult(view), {});
+      let current = result, latest = snapshot;
+      metadata.set(snapshot, {
+        behavior: options.getBehavior(result),
+        getChangeProperties: () => options.notifyOnChangeProps,
+        notifyOnError: options.notifyOnError,
+        result: view,
+        getCurrentSnapshot: (read: object) => {
+          const next = options.getCurrentResult(current, read);
+          if (current !== next) {
+            current = next;
+            latest = this.createSnapshot(current, options);
+          }
+          return latest;
+        },
+      });
+      return snapshot;
+    },
+  };
+}
+
+function mountSignals(p: ReturnType<typeof page>, graph: ReturnType<typeof signalGraph>, snapshot: object) {
   const exhausted = graph.signal$(null, true);
   const inputLock = graph.derived$(null, () => exhausted.get());
-  const raw = graph.signal$(null, usageResult());
+  const raw = graph.signal$(null, snapshot);
   const usageSignal = graph.derived$(null, () => raw.get());
-  const inputGetter = inputLock.getter;
-  const usageGetter = usageSignal.getter;
   Object.assign(p.usage.node, { graph });
   p.usage.node.cachedBindings.set(p.usage.selector, inputLock as never);
   p.usage.node.cachedBindings.set(p.usage.presentationSelector, usageSignal as never);
-  const views = new WeakSet();
-  p.modules.load("query-snapshots", "createSnapshotView recordDerivedQueryResult", {
-    n: {
-      recordDerivedQueryResult() {},
-      createSnapshotView(original: object, changes: object) {
-        const result = { ...original, ...changes };
-        views.add(result);
-        return result;
-      },
+  return { exhausted, inputLock, raw, usageSignal };
+}
+
+async function checkSnapshots(p: ReturnType<typeof page>, graph: ReturnType<typeof signalGraph>, api: ReturnType<typeof snapshotApi>) {
+  const behavior = { suspense: false, throwOnError: true };
+  const props = ["data", "isFetching"];
+  let latest = usageResult("usage_low", true);
+  const readContext = { connect: true };
+  const snapshot = () => api.createSnapshot(latest, {
+    getBehavior: () => behavior,
+    notifyOnChangeProps: props,
+    notifyOnError: true,
+    trackResult: (result: object) => result,
+    getCurrentResult: (_: object, read: object) => {
+      assert.equal(read, readContext);
+      return latest;
     },
   });
+  const { exhausted, inputLock, raw, usageSignal } = mountSignals(p, graph, snapshot());
+  const inputGetter = inputLock.getter;
+  const usageGetter = usageSignal.getter;
   const inputStates: boolean[] = [];
   const inputListener = inputLock.subscribe(() => inputStates.push(inputLock.get()));
-  const presentations: unknown[] = [];
-  const usageListener = usageSignal.subscribe(() => presentations.push(usageSignal.get()));
+  const usageListener = usageSignal.subscribe(() => {});
   assert.equal(inputLock.latest(), true);
   assert.equal(usageSignal.latest(), raw.get());
-  assert.equal((await p.configure()).status, "active");
+  const state = await p.configure();
+  assert.equal(state.status, "active", state.error);
   assert.deepEqual(inputStates, [false]);
-  assert.equal(usageSignal.get().data.rate_limit_upsell, undefined);
-  assert.equal(views.has(presentations.at(-1) as object), true);
-  assert.equal(usageSignal.get().refetch, raw.get().refetch);
   assert.equal(exhausted.get(), true);
-  raw.set({ ...usageResult(), isFetching: true });
-  assert.equal(usageSignal.get().isFetching, true);
-  assert.equal(usageSignal.get().data.rate_limit_upsell, undefined);
+  const mounted = usageSignal.get();
+  const meta = api.getMetadata(mounted);
+  assert.equal(meta.behavior, behavior);
+  assert.equal(meta.notifyOnError, true);
+  assert.equal(meta.getChangeProperties(), props);
+  assert.equal(meta.getCurrentSnapshot(readContext), mounted);
+
+  // The observer can refresh during a render before the signal publishes.
+  latest = usageResult();
+  const refreshed = meta.getCurrentSnapshot(readContext);
+  assert.equal(refreshed.data.rate_limit_upsell, undefined);
+  assert.equal(refreshed.data.rate_limit, latest.data.rate_limit);
+  assert.equal(refreshed.refetch, latest.refetch);
+  assert.equal(meta.getCurrentSnapshot(readContext), refreshed);
+  assert.equal(api.getMetadata(refreshed).result.data.rate_limit_upsell, undefined);
+  assert.ok(latest.data.rate_limit_upsell);
+
+  latest = { ...usageResult(), isFetching: true };
+  raw.set(snapshot());
+  const visible = usageSignal.get() as ReturnType<typeof usageResult>;
+  assert.equal(visible.isFetching, true);
+  assert.equal(visible.data.rate_limit_upsell, undefined);
+  assert.equal(visible.refetch, latest.refetch);
+  assert.ok(api.getMetadata(raw.get()).result.data.rate_limit_upsell);
   await p.configure(false);
   assert.deepEqual(inputStates, [false, true]);
   assert.equal(inputLock.getter, inputGetter);
@@ -375,7 +427,81 @@ test("updates mounted signal readers and keeps the query snapshot contract", asy
   assert.equal(usageSignal.get(), raw.get());
   inputListener();
   usageListener();
+}
+
+test("filters live snapshots on observer reads, signal updates and restore", async () => {
+  const p = page(featureClient().client);
+  const api = snapshotApi();
+  p.modules.load("queries", "createSnapshot createSubscriberSignal", { n: api });
+  await checkSnapshots(p, signalGraph(), api);
 });
+
+test("rejects missing, ambiguous or malformed snapshot APIs and restores the client", async () => {
+  for (const count of [0, 1, 2]) {
+    const { client } = featureClient();
+    const p = page(client);
+    const original = client.getLayer;
+    const { inputLock, usageSignal } = mountSignals(p, signalGraph(), usageResult());
+    const getter = usageSignal.getter;
+    for (let i = 0; i < count; i++) p.modules.load("query" + i, "createSnapshot createSubscriberSignal", { n: snapshotApi() });
+    if (count === 2) await assert.rejects(() => p.configure(), /Multiple Codex query snapshot APIs/);
+    else {
+      const status = await p.configure();
+      assert.equal(status.status, "failed");
+      assert.match(status.error, count ? /snapshot metadata/ : /snapshot API missing/);
+    }
+    assert.equal(p.timers.size, 0);
+    assert.equal(client.getLayer, original);
+    assert.equal(inputLock.get(), true);
+    assert.equal(usageSignal.getter, getter);
+  }
+});
+
+if (process.argv[2] === "--desktop") {
+  test("Desktop bundle resolves unique usage selectors and filters native query snapshots", async () => {
+    const { desktopRuntime } = await import("./usage-desktop");
+    const archive = process.argv[3];
+    assert.ok(archive, "Pass the path to Desktop's webview.asar");
+    const { modules, queryId, querySource, queryExports, api, graph } = await desktopRuntime(archive);
+    const { gates, presentations } = findUsageModules(modules);
+    assert.equal(gates.length, 1, "Expected one usage gate");
+    assert.equal(presentations.length, 1, "Expected one usage presentation");
+    const p = page(featureClient().client, "app://-/index.html", false);
+    const sources = new Map(modules);
+    for (const [entry, selector] of [[gates[0], p.usage.selector], [presentations[0], p.usage.presentationSelector]]) {
+      p.modules.load(entry.id, sources.get(entry.id)!, { [entry.name]: selector });
+    }
+    assert.ok(modules.some(([, source]) => source.includes(layerId) && source.includes("reserve_enabled")),
+      "Reserve feature layer changed");
+    p.modules.load(queryId, querySource, queryExports);
+    await checkSnapshots(p, graph, api);
+
+    // Exercise Desktop's subscriber and imperative reader with a real query
+    // signal, including a refresh before the next observer notification.
+    let result = usageResult();
+    const snapshot = api.createSnapshot(result, {
+      getCurrentResult: () => result,
+      trackResult: (value: object) => value,
+    });
+    const { usageSignal } = mountSignals(p, graph, snapshot);
+    api.markSignal(usageSignal);
+    const subscriber = api.createSubscriberSignal(graph, usageSignal);
+    const unsubscribe = subscriber.subscribe(() => {});
+    assert.equal(subscriber.get().data, result.data);
+    assert.equal((await p.configure()).status, "active");
+    assert.equal(subscriber.get().data.rate_limit_upsell, undefined);
+    result = usageResult("usage_low", true);
+    assert.equal(api.getCurrentSignalValue(usageSignal, usageSignal.get()).data, result.data);
+    result = usageResult();
+    const updated = api.getCurrentSignalValue(usageSignal, usageSignal.get());
+    assert.equal(updated.data.rate_limit_upsell, undefined);
+    assert.equal(updated.data.rate_limit, result.data.rate_limit);
+    await p.configure(false);
+    assert.equal(api.getCurrentSignalValue(usageSignal, usageSignal.get()).data, result.data);
+    unsubscribe();
+    graph.dispose();
+  });
+}
 
 test("an unsupported lazy binding leaves the app's resolver usable and restores the tweak", async () => {
   const client = featureClient();
@@ -473,7 +599,7 @@ test("enabling updates subscribed selectors immediately and restores current ser
   assert.equal(client.getLayer(layerId).get("enabled", false), true);
   const unrelated = client.getLayer("unrelated");
   assert.equal(unrelated.get("enabled", false), true);
-  assert.equal(unrelated.get("reserve_enabled", true), false);
+  assert.equal(unrelated.get("reserve_enabled", true), true);
   assert.equal(client.getLayer(layerId).get("other_setting", 0), 17);
   assert.equal(calls.some((call) => call[1] === options), true);
   const cached = client.getLayer(layerId);
@@ -598,6 +724,9 @@ class Contents extends EventEmitter {
   isDestroyed() { return this.destroyed; }
   noticeActive = false;
   async executeJavaScript(source: string) {
+    if (source === 'globalThis["__codexdcUsageLockOverride__"]?.status()') {
+      return this.page.context.__codexdcUsageLockOverride__.status();
+    }
     if (source.startsWith("(function configureUsageResetNotice")) {
       const args = JSON.parse(/\)\((\{[^{}]*\})\)$/.exec(source)![1]);
       this.noticeActive = args.enabled;
@@ -607,6 +736,31 @@ class Contents extends EventEmitter {
     return this.page.configureArgs(JSON.parse(/\)\((\{[^{}]*\}), function findUsageModules/.exec(source)![1]));
   }
 }
+
+test("the host reports late startup failures and cancels pending status checks on stop", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const delayed = new Contents(page(featureClient().client, "app://-/index.html", false));
+  const host = { app: new EventEmitter(), webContents: { getAllWebContents: () => [delayed] } };
+  const queues = new WeakMap();
+  const failures: string[] = [];
+  const log = { info() {}, error(_message: string, detail: { error: string }) { failures.push(detail.error); } };
+  const controller = createController(host, log, queues);
+  await queues.get(delayed);
+  delayed.page.modules.loadUsage();
+  delayed.page.modules.load("duplicate", gateSource, { U: usageScope().selector });
+  delayed.page.tick();
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  assert.equal(failures.length, 1);
+  assert.match(failures[0], /expected one shared usage-block selector/);
+  const pending = new Contents(page(featureClient().client, "app://-/index.html", false));
+  host.app.emit("web-contents-created", {}, pending);
+  await queues.get(pending);
+  await controller.stop();
+  t.mock.timers.tick(30000);
+  await Promise.resolve();
+  assert.equal(failures.length, 1);
+});
 
 test("host lifecycle covers existing/new app windows, navigation and stop/start races", async () => {
   const first = new Contents(page(featureClient().client));

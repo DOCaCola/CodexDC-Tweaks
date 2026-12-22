@@ -38,12 +38,10 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
   const signalHandle = Symbol.for("octane.signal-handle");
   const resolvers = new Map();
   const clients = new Map();
-  let createSnapshotView;
+  let queryApi;
   let stopped = false;
   let failure;
   let timer;
-  let reportedMissingClient = false;
-  const startedAt = Date.now();
 
   // Publish through the store's normal write path so mounted editors and send
   // buttons update immediately. The selector stays derived: its read function
@@ -154,12 +152,14 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
           signal.flags |= dirty;
           signal.latest();
           enabled.set(true);
+          // Validate the transformed result even without a mounted subscriber.
+          signal.latest();
         });
       } catch (error) { fail(error); }
     });
   }
 
-  function suppressUsageNotices(view) {
+  function suppressUsageNotices() {
     const results = new WeakMap();
     return (result) => {
       const data = result?.data;
@@ -189,14 +189,45 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
           // Clear both the default and any model-specific sidebar notices.
           ...(data.sidebar_usage_warnings != null ? { sidebar_usage_warnings: { default: null } } : {}),
         };
-        wrapped = view ? view(result, { data: presentation }) : new Proxy(result, {
+        wrapped = new Proxy(result, {
           get(target, property, receiver) {
-            return property === "data" ? presentation : Reflect.get(target, property, receiver);
+            // Read through the observer even for filtered data so it tracks the read.
+            const value = Reflect.get(target, property, receiver);
+            return property === "data" ? presentation : value;
           },
         });
         results.set(result, wrapped);
       }
       return wrapped;
+    };
+  }
+
+  // Desktop can refresh a snapshot directly while reading it, without running
+  // the signal getter again. Give each such read the same presentation filter.
+  // The original snapshot owns tracking, suspense, errors and cache updates.
+  function snapshotFilter(api, filter) {
+    const views = new WeakMap();
+    function metadata(snapshot) {
+      const meta = api.getMetadata(snapshot);
+      if (typeof meta?.getCurrentSnapshot !== "function" || typeof meta.getChangeProperties !== "function") {
+        throw new Error("Unsupported Codex usage query snapshot metadata");
+      }
+      return meta;
+    }
+    return (snapshot) => {
+      if (views.has(snapshot)) return views.get(snapshot);
+      const meta = metadata(snapshot);
+      const view = api.createSnapshot(snapshot, {
+        view: current => present(current, filter),
+        trackResult: result => result,
+        getCurrentResult: (current, read) => metadata(current).getCurrentSnapshot(read),
+        getBehavior: current => metadata(current).behavior,
+        notifyOnChangeProps: meta.getChangeProperties(),
+        notifyOnError: meta.notifyOnError,
+      });
+      metadata(view);
+      views.set(snapshot, view);
+      return view;
     };
   }
 
@@ -213,8 +244,8 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
       try {
         if (binding[signalHandle]) {
           if (!signalTransform) {
-            if (!createSnapshotView) throw new Error("Unsupported Codex query snapshot view");
-            signalTransform = suppressUsageNotices(createSnapshotView);
+            if (!queryApi) throw new Error("Codex query snapshot API missing (createSnapshot/getMetadata)");
+            signalTransform = snapshotFilter(queryApi, transform);
           }
           patchSignal(binding, node.graph, atoms, signalTransform);
         } else {
@@ -249,10 +280,12 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
     }
     if (!sources.length) return;
     for (const [id, source] of sources) {
-      if (!createSnapshotView && source.includes("createSnapshotView") && source.includes("recordDerivedQueryResult")) {
-        const api = Object.values(runtime.c[id].exports)
-          .find(value => typeof value?.createSnapshotView === "function" && typeof value.recordDerivedQueryResult === "function");
-        if (api) createSnapshotView = api.createSnapshotView.bind(api);
+      if (!source.includes("createSnapshot") || !source.includes("createSubscriberSignal")) continue;
+      for (const api of Object.values(runtime.c[id].exports)) {
+        if (typeof api?.createSnapshot !== "function" || typeof api.getMetadata !== "function"
+          || typeof api.createSubscriberSignal !== "function") continue;
+        if (queryApi && queryApi !== api) throw new Error("Multiple Codex query snapshot APIs");
+        queryApi = api;
       }
     }
     const found = findUsageModules(sources);
@@ -305,17 +338,13 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
     }
     const original = client.getLayer;
     const descriptor = Object.getOwnPropertyDescriptor(client, "getLayer");
-    const wrappedLayers = new Map();
+    const reserveLayer = "2458863263";
+    const wrappedLayers = new WeakMap();
     let enabled = true;
     function getLayer(name, ...args) {
       const value = Reflect.apply(original, this, [name, ...args]);
-      if (!enabled) return value;
-      let cache = wrappedLayers.get(name);
-      if (!cache) {
-        cache = new WeakMap();
-        wrappedLayers.set(name, cache);
-      }
-      let wrapped = cache.get(value);
+      if (!enabled || name !== reserveLayer) return value;
+      let wrapped = wrappedLayers.get(value);
       if (!wrapped) {
         wrapped = {
           ...value,
@@ -324,7 +353,7 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
             return Reflect.apply(value.get, value, [parameter, ...args]);
           },
         };
-        cache.set(value, wrapped);
+        wrappedLayers.set(value, wrapped);
       }
       return wrapped;
     }
@@ -355,10 +384,6 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
       }
     }
     for (const client of current) patch(client);
-    if (!clients.size && !reportedMissingClient && Date.now() - startedAt > 30000) {
-      reportedMissingClient = true;
-      console.error("[codexdc] Usage Lock Override is waiting for the app feature client");
-    }
   }
 
   const state = {
@@ -368,6 +393,9 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
       clients: clients.size,
       usageAtoms: usageAtoms.size,
       presentationAtoms: presentationAtoms.size,
+      gateSelector: selectorModules.gates.size > 0,
+      presentationSelector: selectorModules.presentations.size > 0,
+      snapshotApi: !!queryApi,
       ...(failure ? { error: failure } : {}),
     }),
     stop() {
@@ -397,6 +425,8 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
       fail(error, false);
     }
   }, 1000);
+  // Let the queued signal updates finish before reporting activation to the host.
+  await Promise.resolve();
   return state.status();
 }
 
