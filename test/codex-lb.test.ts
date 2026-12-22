@@ -21,8 +21,8 @@ const PREDICTION_CODE = [
   "class P{constructor(c){this.controller=c}async isEnabledByRemoteConfig(){return(await this.controller.getConfig())?.is_enabled===!0}}",
   'function supports(version,capability){return capability==="threadSample"||capability==="threadSampleModelOverride"}',
   'const api={supports}',
-  'async function FRe({client:e,threadId:t,latestTurnId:r,generationTrigger:n,prompt:i,promptVersion:s,configuredModel:m,configuredReasoningEffort:a,unsupportedModels:o,interruptOnCancel:l=!1}){let f=await e.resumeThread(t),b=null;if(f.collaborationMode?.mode==="plan"?b="plan_mode":"openai"!==f.modelProvider?b="unsupported_provider":o?.includes(f.model)&&(b="unsupported_model"),null!=b)return b;let g=a??f.reasoningEffort;if(!(0,api.supports)(e.appServerVersion,"threadSample"))return null;let v=m&&(0,api.supports)(e.appServerVersion,"threadSampleModelOverride")?m:void 0;return v??"eligible"}',
-  'async function run(o,thread){if(null==o||!o.is_enabled)return null;return FRe({client:{resumeThread:async()=>thread},threadId:1,latestTurnId:2,generationTrigger:3,prompt:4,promptVersion:5,configuredModel:o.prediction_model,configuredReasoningEffort:6,unsupportedModels:o.unsupported_models,interruptOnCancel:!1})}',
+  'async function FRe({client:e,threadId:t,latestTurnId:r,generationTrigger:n,prompt:i,promptVersion:s,configuredModel:m,configuredReasoningEffort:a,unsupportedModels:o,interruptOnCancel:l=!1}){let f=await e.resumeThread(t),b=null;if(f.collaborationMode?.mode==="plan"?b="plan_mode":"openai"!==f.modelProvider?b="unsupported_provider":o?.includes(f.model)&&(b="unsupported_model"),null!=b)return b;let g=a??f.reasoningEffort;if(!supports(e.appServerVersion,"threadSample"))return null;let v=m&&supports(e.appServerVersion,"threadSampleModelOverride")?m:void 0;return v??"eligible"}',
+  'async function run(o,thread,n="live"){if(null==o)throw Error("Prediction configuration unavailable");if(!o.is_enabled)return null;let l=("live"===n?o.live_sample_rate:o.catch_up_sample_rate)??1;if(l<1&&Math.random()>=l)return null;return FRe({client:{resumeThread:async()=>thread},threadId:1,latestTurnId:2,generationTrigger:n,prompt:4,promptVersion:5,configuredModel:o.prediction_model,configuredReasoningEffort:6,unsupportedModels:o.unsupported_models,interruptOnCancel:!1})}',
 ].join(";");
 
 function loadPredictionCode(source: string) {
@@ -68,24 +68,26 @@ test("predictions run for models codex-lb confirms and keep OpenAI's decision fo
     const override = { ...enabled, prediction_model: "openai-sampling-model" };
     assert.equal(await run(override, { modelProvider: "openai", model: "gpt-6.1-sol" }), "openai-sampling-model");
     assert.equal(await run(override, { modelProvider: "codex-lb", model: "gpt-6.1-sol" }), "eligible");
-    assert.equal(await run(null, { modelProvider: "codex-lb", model: "gpt-6.1-sol" }), null);
+    assert.equal(await run({ ...disabled, live_sample_rate: 0 }, { modelProvider: "codex-lb", model: "gpt-6.1-sol" }), null);
+    await assert.rejects(run(null, { modelProvider: "codex-lb", model: "gpt-6.1-sol" }), /Prediction configuration unavailable/);
   });
   assert.equal(await run(disabled, { modelProvider: "codex-lb", model: "gpt-6.1-sol" }), null);
   assert.equal(await run(enabled, { modelProvider: "openai", model: "gpt-6.1-sol" }), "eligible");
   assert.equal(await run(enabled, { modelProvider: "codex-lb", model: "gpt-6.1-sol" }), "unsupported_provider");
 });
 
-test("direct capability calls preserve the provider-specific sampling model", async () => {
-  const direct = PREDICTION_CODE.replaceAll("(0,api.supports)", "api.supports");
-  const { source, applied } = patchSource(direct);
-  assert.equal(applied.length, 1);
-  const { run } = loadPredictionCode(source);
-  const config = { is_enabled: true, prediction_model: "remote" };
-  await withRegistry({ has: (id: string) => id === "confirmed" }, async () => {
-    assert.equal(await run(config, { modelProvider: "confirmed" }), "eligible");
-    assert.equal(await run(config, { modelProvider: "openai" }), "remote");
-    assert.equal(await run(config, { modelProvider: "other" }), "unsupported_provider");
-  });
+test("imported capability calls preserve the provider-specific sampling model", async () => {
+  for (const call of ["api.supports(", "(0,api.supports)("]) {
+    const { source, applied } = patchSource(PREDICTION_CODE.replaceAll("supports(e.", call + "e."));
+    assert.equal(applied.length, 1);
+    const { run } = loadPredictionCode(source);
+    const config = { is_enabled: true, prediction_model: "remote" };
+    await withRegistry({ has: (id: string) => id === "confirmed" }, async () => {
+      assert.equal(await run(config, { modelProvider: "confirmed" }), "eligible");
+      assert.equal(await run(config, { modelProvider: "openai" }), "remote");
+      assert.equal(await run(config, { modelProvider: "other" }), "unsupported_provider");
+    });
+  }
 });
 
 test("the predictions setting is offered while codex-lb offers predictions", async () => {
@@ -259,7 +261,7 @@ test("each feature gate is discovered from the renderer chunks and kept for the 
   const assets = join(root, "webview", "assets");
   const settings = 'let p=make(()=>({queryKey:["cumberbatch-availability",a,b],queryFn:()=>{const x=1;return x}})),m=(0,s.i1)(i.u,(e,{get:t})=>{if(!t("search"===e?d.P:c.JW,"4290031608"))return null;let{data:a,isError:s}=t(p);return!0!==a||s?null:h});';
   const composer = 'h=(0,o.un)(c.u,({get:e})=>e(m.JW,"4290031608")&&(0,u.CN)(e,(0,l.W)().enabled)&&null!=s.appServices.cumberbatch),f=1;';
-  const background = 'async function zN(e,t,n,a){let s=H.appServices?.cumberbatch;if(!(null==s||"failed"===n.status||null!=n.automationKind||(0,i.ZJQ)(n.hostId))&&a()&&(0,ej.ie)(e,"4290031608"))try{}finally{}}';
+  const background = 'async function zN(e,t,n,a,s){let o=H.appServices?.cumberbatch;if(!(null==o||"failed"===n.status||null!=n.automationKind||(0,i.qP)(n.hostId)||!s()||!(0,ej.i)(e,"4290031608")||null!=a&&(0,tQ.k)(a)))try{}finally{}}';
   const write = (files: Record<string, string>) => {
     rmSync(assets, { recursive: true, force: true });
     mkdirSync(join(assets, "async"), { recursive: true });

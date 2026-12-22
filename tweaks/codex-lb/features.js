@@ -16,6 +16,8 @@ const REMOTE_PREDICTIONS = "$codexLbRemotePredictions";
 // Rspack emits both direct and unbound calls to imported functions.
 const member = String.raw`[$\w]+\.[$\w]+`;
 const callee = String.raw`(?:${member}|\(0,${member}\))`;
+// Helpers in the same scope as their caller are called by their bare name.
+const helper = String.raw`(?:[$\w]+|${callee})`;
 
 function allows(threadExpression, capability) {
   return `${REGISTRY_EXPRESSION}?.has(${threadExpression}.modelProvider,${JSON.stringify(capability)},${threadExpression}.model)===!0`;
@@ -37,7 +39,7 @@ const FEATURES = [
         // Predictions in the composer.
         new RegExp(String.raw`(?<get>[$\w]+)\(${member},"(?<gate>\d+)"\)&&${callee}\(\k<get>,${callee}\(\)\.enabled\)&&null!=[$\w]+\.appServices\.cumberbatch\)`, "g"),
         // Background predictions after each non-automation turn.
-        new RegExp(String.raw`let ([$\w]+)=[$\w]+\.appServices\?\.cumberbatch;if\(!\(null==\1\|\|[^;]{0,180}?null!=[$\w]+\.automationKind\|\|${callee}\([$\w]+\.hostId\)\)&&[$\w]+\(\)&&${callee}\([$\w]+,"(?<gate>\d+)"\)\)try\{`, "g"),
+        new RegExp(String.raw`let ([$\w]+)=[$\w]+\.appServices\?\.cumberbatch;if\(!\(null==\1\|\|[^;]{0,180}?null!=[$\w]+\.automationKind\|\|${callee}\([$\w]+\.hostId\)\|\|![$\w]+\(\)\|\|!${callee}\([$\w]+,"(?<gate>\d+)"\)`, "g"),
       ],
     },
     patches: [
@@ -52,8 +54,8 @@ const FEATURES = [
         // A prediction run stops when the remote config disables predictions,
         // unless a codex-lb provider offers them. Eligibility below then admits
         // only threads on codex-lb models.
-        pattern: /if\(null==([$\w]+)\|\|!\1\.is_enabled\)return null;/g,
-        replace: (config) => `if(null==${config}||!${config}.is_enabled&&!(${offers("composer_predictions")}))return null;`,
+        pattern: /(if\(null==([$\w]+)\)throw Error\("Prediction configuration unavailable"\);if\(!\2\.is_enabled)\)return null;/g,
+        replace: (check) => `${check}&&!(${offers("composer_predictions")}))return null;`,
       },
       {
         pattern: /unsupportedModels:([$\w]+)\.unsupported_models,/g,
@@ -74,7 +76,7 @@ const FEATURES = [
       {
         // OpenAI can supply a sampling-model override. A custom provider
         // must sample with the thread model it advertised for predictions.
-        pattern: new RegExp(String.raw`(let [$\w]+=[$\w]+\?\?([$\w]+)\.reasoningEffort;if\(!${callee}\([$\w]+\.appServerVersion,"threadSample"\)\)return null;let [$\w]+=)(?=[$\w]+&&${callee}\([$\w]+\.appServerVersion,"threadSampleModelOverride"\))`, "g"),
+        pattern: new RegExp(String.raw`(let [$\w]+=[$\w]+\?\?([$\w]+)\.reasoningEffort;if\(!${helper}\([$\w]+\.appServerVersion,"threadSample"\)\)return null;let [$\w]+=)(?=[$\w]+&&${helper}\([$\w]+\.appServerVersion,"threadSampleModelOverride"\))`, "g"),
         replace: (prefix, thread) => `${prefix}${thread}.modelProvider==="openai"&&`,
       },
     ],
