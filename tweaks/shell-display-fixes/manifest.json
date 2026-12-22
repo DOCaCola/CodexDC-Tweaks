@@ -1,8 +1,8 @@
 {
   "id": "local.shell-display-fixes",
   "name": "Shell Display Fixes",
-  "version": "0.2.5",
-  "description": "Normalizes MSYS bootstrap prefixes in displayed shell commands.",
+  "version": "0.2.6",
+  "description": "Normalizes MSYS bootstrap prefixes and PowerShell calls to Bash in displayed shell commands.",
   "iconUrl": "./icon.png",
   "scope": "renderer",
   "main": "index.js",

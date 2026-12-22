@@ -20,40 +20,108 @@ const ASSIGNMENT = String.raw`[A-Za-z_][A-Za-z0-9_]*=(?:'[^'\n]*'|"[^"\n]*"|[^\s
 // A leading `export` statement, ended by `;` or a line break as agents write it.
 const EXPORT_STATEMENT = new RegExp(`^export((?:[ \\t]+${ASSIGNMENT})+)[ \\t]*(;|\\r?\\n)`);
 const ASSIGNMENTS = new RegExp(ASSIGNMENT, "g");
+// PowerShell sessions set the bootstrap with `$env:` statements and then call Bash.
+const POWERSHELL_ENV_STATEMENT = /^\$env:([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*(?:'(?:[^'\n]|'')*'|"[^"$`\n]*"|[^\s;'"$`|&]+)[ \t]*(?:;|\r?\n)\s*/;
+const POWERSHELL_WORD = String.raw`(?:'([^'\n]*)'|"([^"$\x60\n]*)"|([^\s'"$\x60;|&]+))`;
+const POWERSHELL_BASH_CALL = new RegExp(`^&[ \\t]+${POWERSHELL_WORD}[ \\t]+-l?c[ \\t]+'`);
+const POWERSHELL_HERE_STRING_CALL = new RegExp(`^[ \\t]*\\|[ \\t]*&[ \\t]+${POWERSHELL_WORD}[ \\t]+-s`);
+const BASH_EXECUTABLE = /(?:^|[\\/])(?:bash|sh|zsh)(?:\.exe)?$/i;
 
 /**
- * Removes the MSYS bootstrap assignments from a leading `export` statement.
- * One-line activity summaries drop the whole statement, since it only sets up
- * the environment. Other command text keeps the remaining assignments.
+ * Removes the MSYS bootstrap from the start of a displayed command. This is a
+ * leading `export` statement, optionally inside a PowerShell call to Bash.
+ * One-line activity summaries drop the whole environment setup. Other command
+ * text keeps assignments that are not part of the bootstrap.
  */
 function stripMsysPrefix(command, parent) {
   if (typeof command !== "string") return command;
 
-  const exportIndex = command.indexOf("export ");
-  if (exportIndex === -1) return command;
+  const start = command.search(/export |\$env:|&[ \t]|@'/);
+  if (start === -1) return command;
 
   // Desktop formats the status, command and duration into a single text node.
   // Only accept a leading status in activity summaries, never in prose or output.
-  const label = command.slice(0, exportIndex);
+  const label = command.slice(0, start);
   const summary = label.trim() !== "";
   if (summary && (
     !parent?.closest('[class~="group/activity-header"] span.truncate')
     || !/^(?:[\p{L}\p{M}]+[:：]?\s+|[\p{L}\p{M} ]+[:：(]\s*)$/u.test(label)
   )) return command;
 
-  const rest = command.slice(exportIndex);
-  const statement = EXPORT_STATEMENT.exec(rest);
-  if (!statement) return command;
+  const rest = command.slice(start);
+  const call = unwrapPowerShellBash(rest, summary);
+  const script = call ? call.script : rest;
+  const stripped = stripExportStatement(script, summary);
+  if (!call && stripped === script) return command;
+  return (summary ? label : "") + stripped + (call ? call.tail : "");
+}
+
+function stripExportStatement(script, summary) {
+  const statement = EXPORT_STATEMENT.exec(script);
+  if (!statement) return script;
 
   const assignments = statement[1].match(ASSIGNMENTS);
   const kept = assignments.filter((assignment) => !MSYS_BOOTSTRAP_VARIABLES.has(assignment.split("=")[0]));
-  if (kept.length === assignments.length) return command;
+  if (kept.length === assignments.length) return script;
 
-  const remainder = rest.slice(statement[0].length).trimStart();
-  if (summary) return label + remainder;
+  const remainder = script.slice(statement[0].length).trimStart();
+  if (summary) return remainder;
   if (kept.length === 0) return remainder;
   const separator = statement[2] === ";" ? "; " : statement[2];
   return `export ${kept.join(" ")}${separator}${remainder}`;
+}
+
+/**
+ * Returns the Bash script of a PowerShell command that sets environment
+ * variables and then runs `& 'bash.exe' -lc '<script>'` or pipes a here-string
+ * to `& 'bash.exe' -s`. Summaries accept any assignments, text that
+ * continues after the call, and a script cut short by Desktop's length limit.
+ */
+function unwrapPowerShellBash(command, summary) {
+  let rest = command;
+  for (let statement; (statement = POWERSHELL_ENV_STATEMENT.exec(rest));) {
+    if (!summary && !MSYS_BOOTSTRAP_VARIABLES.has(statement[1])) return null;
+    rest = rest.slice(statement[0].length);
+  }
+
+  const call = POWERSHELL_BASH_CALL.exec(rest);
+  if (call) {
+    if (!isBashExecutable(call)) return null;
+    const quoted = readSingleQuoted(rest.slice(call[0].length));
+    if (!summary && (!quoted.closed || quoted.tail.trim() !== "")) return null;
+    return { script: quoted.value, tail: quoted.tail };
+  }
+
+  const hereString = /^@'\r?\n/.exec(rest);
+  if (!hereString) return null;
+  const body = rest.slice(hereString[0].length);
+  const end = body.search(/\r?\n'@/);
+  if (end === -1) return summary ? { script: body, tail: "" } : null;
+  const after = body.slice(end).replace(/^\r?\n'@/, "");
+  const pipe = POWERSHELL_HERE_STRING_CALL.exec(after);
+  if (!pipe || !isBashExecutable(pipe)) return null;
+  const tail = after.slice(pipe[0].length);
+  if (!summary && tail.trim() !== "") return null;
+  return { script: body.slice(0, end), tail };
+}
+
+function isBashExecutable(match) {
+  return BASH_EXECUTABLE.test(match[1] ?? match[2] ?? match[3]);
+}
+
+function readSingleQuoted(text) {
+  let value = "";
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] !== "'") {
+      value += text[index];
+    } else if (text[index + 1] === "'") {
+      value += "'";
+      index += 1;
+    } else {
+      return { value, tail: text.slice(index + 1), closed: true };
+    }
+  }
+  return { value, tail: "", closed: false };
 }
 
 function normalizeTextNode(node) {

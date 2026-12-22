@@ -141,6 +141,59 @@ test("shell display cleans combined activity labels and keeps the command and ti
   dom.window.close();
 });
 
+const BASH_PATH = String.raw`C:\msys64\usr\bin\bash.exe`;
+const PS_BOOTSTRAP = "$env:MSYSTEM='UCRT64'\n$env:CHERE_INVOKING='1'\n";
+
+test("shell display unwraps PowerShell calls to Bash in full command text", () => {
+  assert.equal(
+    tweak.__test.stripMsysPrefix(`${PS_BOOTSTRAP}& '${BASH_PATH}' -lc 'rg -n ''it''''s'' src | head'`),
+    "rg -n 'it''s' src | head",
+  );
+  assert.equal(
+    tweak.__test.stripMsysPrefix(`& '${BASH_PATH}' -lc 'export MSYSTEM=UCRT64 PYTHONUTF8=1; py run.py'`),
+    "export PYTHONUTF8=1; py run.py",
+  );
+  assert.equal(
+    tweak.__test.stripMsysPrefix(`$env:MSYSTEM = "UCRT64"; @'\r\ndst=out\ncat "$dst/log"\r\n'@ | & ${BASH_PATH} -s`),
+    'dst=out\ncat "$dst/log"',
+  );
+  for (const command of [
+    `$env:MSYSTEM='UCRT64'\n$env:PYTHONUTF8='1'\n& '${BASH_PATH}' -lc 'ls'`,
+    `${PS_BOOTSTRAP}& '${BASH_PATH}' -lc 'ls'; Remove-Item out`,
+    `${PS_BOOTSTRAP}& 'C:\Windows\System32\cmd.exe' -c 'dir'`,
+    `${PS_BOOTSTRAP}& "$env:BASH" -lc 'ls'`,
+    `${PS_BOOTSTRAP}& '${BASH_PATH}' -lc 'ls`,
+    `${PS_BOOTSTRAP}Get-ChildItem`,
+    "Tom & Jerry",
+  ]) {
+    assert.equal(tweak.__test.stripMsysPrefix(command), command);
+  }
+});
+
+test("shell display unwraps PowerShell calls to Bash in activity summaries", () => {
+  const dom = new JSDOM(`<div class="group/activity-header">
+    <span class="min-w-0 truncate"><span class="font-sans"></span></span>
+  </div>`);
+  const text = dom.window.document.createTextNode("");
+  dom.window.document.querySelector(".font-sans")!.append(text);
+  for (const [value, expected] of [
+    [`Ran ${PS_BOOTSTRAP}& '${BASH_PATH}' -lc 'ls -1 out | head; rg -n ''x'' f' in 4s`, "Ran ls -1 out | head; rg -n 'x' f in 4s"],
+    [`Ran $env:MSYSTEM='UCRT64'; $env:PYTHONUTF8='1'\n& '${BASH_PATH}' -lc 'export MSYSTEM=UCRT64 CHERE_INVOKING=1; cd a && ls…`, "Ran cd a && ls…"],
+    [`Running ${PS_BOOTSTRAP}@'\ndst=out\ncat "$dst/log"\n'@ | & '${BASH_PATH}' -s for 2s`, 'Running dst=out\ncat "$dst/log" for 2s'],
+    [`Ran ${PS_BOOTSTRAP}@'\ndst=out\ncat "$dst/lo…`, 'Ran dst=out\ncat "$dst/lo…'],
+  ]) {
+    text.data = value;
+    assert.equal(tweak.__test.normalizeTextNode(text), true);
+    assert.equal(text.data, expected);
+  }
+  for (const value of [`Ran ${PS_BOOTSTRAP}Get-ChildItem in 1s`, "Ran cd out && ls in 1s"]) {
+    text.data = value;
+    assert.equal(tweak.__test.normalizeTextNode(text), false);
+    assert.equal(text.data, value);
+  }
+  dom.window.close();
+});
+
 test("shell display collapses nested mutation roots", () => {
   const parent = { nodeType: 1, parentNode: null };
   const child = { nodeType: 1, parentNode: parent };
