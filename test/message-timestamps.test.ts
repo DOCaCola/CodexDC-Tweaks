@@ -113,7 +113,7 @@ function conversation(t: TestContext, stored = new Map<string, boolean>()) {
     target.dispatchEvent(new window.PointerEvent(event, { bubbles: true, pointerType: "mouse", ...options }));
   };
   return {
-    document, window, byId, calls, renderSettings, unregister, pointer,
+    document, window, byId, calls, fibers, renderSettings, unregister, pointer,
     hover: (target: Element) => pointer("pointerover", target),
     display: (id: string) => window.getComputedStyle(byId(id)).display,
     tooltip: () => document.querySelector(TOOLTIP),
@@ -173,6 +173,33 @@ test("reads only the hovered compact prompt or progress update during streaming"
   hover(byId("tool-outputs"));
   waitForHover();
   assert.equal(tooltip(), null);
+});
+
+test("reloaded progress uses its own recorded start and never borrows a neighboring time", (t) => {
+  const { byId, hover, pointer, waitForHover, tooltip, fibers } = conversation(t);
+  const progress = byId("progress");
+  const item = { type: "assistant-message", phase: "commentary", searchItemId: "progress",
+    sentAtMs: null as number | null, sourceStartedAtMs: PROGRESS_SENT_AT_MS };
+  fibers.set(byId("progress-heading"), {
+    type: "h4", return: { type: {}, return: { type: {}, memoizedProps: { item },
+      return: { type: {}, memoizedProps: { item: { ...item, searchItemId: "final", sentAtMs: PROGRESS_SENT_AT_MS + 60000 } } } } },
+  });
+  function read() {
+    hover(progress);
+    waitForHover();
+    const text = tooltip()?.textContent;
+    pointer("pointerout", progress);
+    return text;
+  }
+  assert.equal(read(), formatted(PROGRESS_SENT_AT_MS));
+  item.sentAtMs = PROGRESS_SENT_AT_MS + 1000;
+  assert.equal(read(), formatted(item.sentAtMs));
+  item.sentAtMs = null;
+  item.sourceStartedAtMs = 0;
+  assert.equal(read(), undefined);
+  item.sourceStartedAtMs = PROGRESS_SENT_AT_MS;
+  item.type = "tool-call";
+  assert.equal(read(), undefined);
 });
 
 test("dismisses or cancels the tooltip on pointer exit, controls, scroll, and Escape", (t) => {

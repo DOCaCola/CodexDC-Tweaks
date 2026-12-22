@@ -59,7 +59,9 @@ function readTooltipText(message, kind) {
     const heading = message.querySelector(`:scope > ${ASSISTANT_HEADING_SELECTOR}`);
     const item = ownerProps(reactApi.getFiber(heading)?.return)?.item;
     if (item?.type === "assistant-message") {
-      sentAtMs = item.sentAtMs;
+      // Desktop retains the original item's recorded start here even when
+      // reloading a turn drops the per-message send time for progress updates.
+      sentAtMs = item.sentAtMs ?? item.sourceStartedAtMs;
     }
   } else {
     const prompt = message.matches(USER_MESSAGE_SELECTOR) ? message : message.querySelector(USER_MESSAGE_SELECTOR);
