@@ -3,7 +3,7 @@
 // Serialized into the app's main JavaScript world by the Owl compatibility API.
 // Keep this function self-contained; findUsageModules is serialized beside it.
 async function configureUsageLocks({ key, owner, enabled }, findUsageModules, loadModule = (url) => import(url)) {
-  if (!/^app:\/\/-\/(?:index|detached-window)\.html(?:[?#]|$)/.test(location.href)) {
+  if (!/^app:\/\/-\/index\.html(?:[?#]|$)/.test(location.href)) {
     return { status: "skipped" };
   }
   const existing = globalThis[key];

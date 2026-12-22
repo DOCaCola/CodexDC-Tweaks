@@ -9,8 +9,10 @@ const NOTICE_KEY = "__codexdcUsageResetNotice__";
 const STATE_KEY = "__codexdcUsageLockOverride__";
 const QUEUE_KEY = Symbol.for("codexdc.usage-lock-override.queues");
 
+// Popped-out side panel tabs use detached-window.html. That page has no chat
+// input, and its entry module stays pending while Codex keeps a spare window.
 function isAppPage(url) {
-  return /^app:\/\/-\/(?:index|detached-window)\.html(?:[?#]|$)/.test(url);
+  return /^app:\/\/-\/index\.html(?:[?#]|$)/.test(url);
 }
 
 // Codex loads its usage modules lazily from thousands of Rspack chunks. Each

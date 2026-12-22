@@ -3,8 +3,10 @@
 const { rememberPredictions } = require("./cache.js");
 
 // Runs in the page's main world, with the same query classes as the composer.
+// Popped-out side panel tabs use detached-window.html. That page has no composer,
+// and its entry module stays pending while Codex keeps a spare window.
 async function configure(enabled, install, loadModule = url => import(url)) {
-  if (!/^app:\/\/-\/(?:index|detached-window)\.html(?:[?#]|$)/.test(location.href)) return;
+  if (!/^app:\/\/-\/index\.html(?:[?#]|$)/.test(location.href)) return;
   const key = Symbol.for("codexdc.remember-predictions");
   if (!enabled) {
     globalThis[key]?.();
@@ -85,7 +87,7 @@ function start(api) {
   function update(contents, enabled) {
     const next = (queues.get(contents) ?? Promise.resolve()).then(async () => {
       if (contents.isDestroyed() || (enabled && !active)
-        || !/^app:\/\/-\/(?:index|detached-window)\.html(?:[?#]|$)/.test(contents.getURL())) return;
+        || !/^app:\/\/-\/index\.html(?:[?#]|$)/.test(contents.getURL())) return;
       const status = await contents.executeJavaScript("(" + configure + ")(" + enabled + "," + rememberPredictions + ")");
       if (status === "installed") api.log.info("Remember Predictions is active in the composer");
       if (status === "waiting") api.log.info("Remember Predictions is waiting for the composer cache to load");

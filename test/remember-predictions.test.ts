@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
+import { EventEmitter } from "node:events";
+import Module, { createRequire } from "node:module";
 import { runInNewContext } from "node:vm";
 import test from "node:test";
 import { QueryCache, QueryClient, QueryObserver, skipToken } from "@tanstack/query-core";
@@ -7,7 +8,7 @@ import { JSDOM } from "jsdom";
 
 const require = createRequire(import.meta.url);
 const { rememberPredictions } = require("../tweaks/remember-predictions/cache.js");
-const { configure } = require("../tweaks/remember-predictions/index.js");
+const { configure, start, stop } = require("../tweaks/remember-predictions/index.js");
 const key = ["cumberbatch", "account", "user", { hostId: "local", threadId: "director", latestTurnId: "turn1" }];
 const prediction = { text: "Try the preview", sourceTurnId: "turn1", requestedAt: "2026-12-01T10:00:00Z", responseId: "response" };
 const options = { queryKey: key, staleTime: Infinity, queryFn: async () => null };
@@ -152,4 +153,24 @@ test("corrupt storage falls back to native behavior and disabling restores the o
   } finally { app.close(); }
   assert.equal(QueryCache.prototype.build, original);
   assert.equal(await new QueryClient().fetchQuery(options), null);
+});
+
+test("a spare window for popped-out tabs cannot hold up stopping the tweak", async t => {
+  let scripts = 0;
+  const spare = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false,
+    getURL: () => "app://-/detached-window.html?initialRoute=%2Fdetached-window",
+    // Its entry module settles only once Codex shows a tab in the window.
+    executeJavaScript() { scripts++; return new Promise(() => {}); },
+  });
+  const host = { app: new EventEmitter(), webContents: { getAllWebContents: () => [spare] } };
+  const loader = Module as unknown as { _load(request: string, ...args: unknown[]): unknown };
+  const load = loader._load;
+  t.mock.method(loader, "_load", (request: string, ...args: unknown[]) =>
+    request === "electron" ? host : load.call(loader, request, ...args));
+  start({ log: { info() {}, error() {} } });
+  spare.emit("dom-ready");
+  const stopped = stop().then(() => true);
+  assert.equal(await Promise.race([stopped, new Promise(resolve => setTimeout(resolve, 200, false))]), true);
+  assert.equal(scripts, 0);
 });

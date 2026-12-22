@@ -2,7 +2,7 @@
 
 // Runs in the app page, independently of the usage selectors.
 function configureUsageResetNotice({ key, owner, enabled }) {
-  if (!/^app:\/\/-\/(?:index|detached-window)\.html(?:[?#]|$)/.test(location.href)) return "skipped";
+  if (!/^app:\/\/-\/index\.html(?:[?#]|$)/.test(location.href)) return "skipped";
   const existing = globalThis[key];
   if (!enabled) {
     if (existing?.owner === owner) {

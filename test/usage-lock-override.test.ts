@@ -622,7 +622,7 @@ test("host lifecycle covers existing/new app windows, navigation and stop/start 
   assert.equal(first.noticeActive, true);
   assert.equal(browser.page.timers.size, 0);
   assert.equal(browser.noticeActive, false);
-  const added = new Contents(page(featureClient().client, "app://-/detached-window.html?initialRoute=x"));
+  const added = new Contents(page(featureClient().client, "app://-/index.html?initialRoute=x"));
   app.emit("web-contents-created", {}, added);
   added.emit("dom-ready");
   await queues.get(added);
@@ -641,4 +641,21 @@ test("host lifecycle covers existing/new app windows, navigation and stop/start 
   assert.equal(app.listenerCount("web-contents-created"), 0);
   assert.equal(first.listenerCount("dom-ready"), 0);
   assert.deepEqual(errors, []);
+});
+
+test("a spare window for popped-out tabs cannot hold up stopping the tweak", async () => {
+  let scripts = 0;
+  const spare = Object.assign(new EventEmitter(), {
+    id: 4,
+    isDestroyed: () => false,
+    getURL: () => "app://-/detached-window.html?initialRoute=%2Fdetached-window",
+    // Its entry module settles only once Codex shows a tab in the window.
+    executeJavaScript() { scripts++; return new Promise(() => {}); },
+  });
+  const host = { app: new EventEmitter(), webContents: { getAllWebContents: () => [spare] } };
+  const controller = createController(host, { info() {}, error() {} }, new WeakMap());
+  spare.emit("dom-ready");
+  const stopped = controller.stop().then(() => true);
+  assert.equal(await Promise.race([stopped, new Promise(resolve => setTimeout(resolve, 200, false))]), true);
+  assert.equal(scripts, 0);
 });
