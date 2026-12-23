@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { createContext, runInContext } from "node:vm";
 import test from "node:test";
 import { atom, createStore } from "jotai/vanilla";
+import type { Atom } from "jotai/vanilla";
 
 const require = createRequire(import.meta.url);
 const { configureUsageLocks } = require("../tweaks/usage-lock-override/usage-locks.js");
@@ -297,6 +298,62 @@ test("suppresses upsells in newly resolved app scopes and restores them on stop"
   assert.equal(next.store.get(next.presentation).data.rate_limit_upsell, undefined);
   await p.configure(false);
   assert.equal(next.store.get(next.presentation), next.store.get(next.rawUsage));
+});
+
+test("wraps native graph bindings without replacing the cached signals", async () => {
+  const p = page(featureClient().client);
+  const { store, node, chain, selector, presentationSelector, rawUsage, exhausted } = p.usage;
+  let readAtom = store.get;
+  const graph = {
+    signal$<Value>(_key: null, value: Value) {
+      const state = atom(value);
+      return { get: () => readAtom(state), set: (value: Value) => store.set(state, value) };
+    },
+    derived$<Value>(_key: null, read: () => Value) {
+      const state = atom((get) => {
+        const previousRead = readAtom;
+        readAtom = get;
+        try { return read(); } finally { readAtom = previousRead; }
+      });
+      return { get: () => readAtom(state), subscribe: (listener: () => void) => store.sub(state, listener) };
+    },
+  };
+  function fromAtom<Value>(state: Atom<Value>) {
+    return graph.derived$(null, () => readAtom(state));
+  }
+  const originalGate = fromAtom(exhausted);
+  const originalPresentation = fromAtom(rawUsage);
+  Object.assign(node, { graph, cachedBindings: new Map([
+    [selector, originalGate], [presentationSelector, originalPresentation],
+  ]) });
+
+  assert.equal((await p.configure()).status, "active");
+  const gate = selector.resolve(node, chain) as unknown as typeof originalGate;
+  const presentation = presentationSelector.resolve(node, chain) as unknown as typeof originalPresentation;
+  assert.equal(gate, selector.resolve(node, chain));
+  assert.equal(gate.get(), false);
+  assert.equal(originalGate.get(), true);
+  assert.equal(presentation.get().data.rate_limit_upsell, undefined);
+  let changes = 0;
+  const unsubscribe = presentation.subscribe(() => changes++);
+  const latest = { ...usageResult(), isFetching: true };
+  store.set(rawUsage, latest);
+  assert.equal(changes, 1);
+  assert.equal(presentation.get().isFetching, true);
+
+  await p.configure(false);
+  assert.equal(changes, 2);
+  assert.equal(gate.get(), true);
+  assert.equal(presentation.get(), latest);
+  assert.equal(selector.resolve(node, chain), originalGate);
+  assert.equal(presentationSelector.resolve(node, chain), originalPresentation);
+
+  await p.configure(true, "replacement");
+  assert.equal(presentationSelector.resolve(node, chain), presentation);
+  assert.equal(changes, 3);
+  assert.equal(gate.get(), false);
+  assert.equal(presentation.get().data.rate_limit_upsell, undefined);
+  unsubscribe();
 });
 
 test("shared quota lock notifies mounted composers without disabling unrelated restrictions", async () => {

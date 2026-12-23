@@ -36,6 +36,7 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
   const scannedModules = new Set();
   const usageAtoms = new Map();
   const presentationAtoms = new Map();
+  const graphBindings = globalThis[`${key}GraphBindings`] ??= new WeakMap();
   const resolvers = new Map();
   const clients = new Map();
   let stopped = false;
@@ -65,7 +66,6 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
   }
 
   function patchAtom(atom, store, atoms, transform) {
-    if (atoms.has(atom)) return;
     if (typeof atom.read !== "function" || "init" in atom || "write" in atom) {
       throw new Error("Unsupported Codex usage-block atom");
     }
@@ -78,12 +78,32 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
       return active ? transform(value) : value;
     }
     atom.read = read;
-    atoms.set(atom, () => {
-      active = false;
-      if (atom.read === read) atom.read = originalRead;
-      publish(atom, store);
+    atoms.set(atom, {
+      binding: atom,
+      restore() {
+        active = false;
+        if (atom.read === read) atom.read = originalRead;
+        publish(atom, store);
+      },
     });
     publish(atom, store);
+  }
+
+  function patchSignal(signal, graph, bindings, transform) {
+    let wrapped = graphBindings.get(signal);
+    if (wrapped) {
+      wrapped.transform.set({ apply: transform });
+    } else {
+      const current = graph.signal$(null, { apply: transform });
+      const binding = graph.derived$(null, () => {
+        const value = signal.get();
+        const transform = current.get();
+        return transform ? transform.apply(value) : value;
+      });
+      wrapped = { binding, transform: current, restore: () => current.set(null) };
+      graphBindings.set(signal, wrapped);
+    }
+    bindings.set(signal, wrapped);
   }
 
   function suppressUsageNotices() {
@@ -133,17 +153,25 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
       throw new Error("Unsupported Codex usage selector");
     }
     const originalResolve = selector.resolve;
-    const atoms = index === 0 ? usageAtoms : presentationAtoms;
+    const bindings = index === 0 ? usageAtoms : presentationAtoms;
     const transform = index === 0 ? () => false : suppressUsageNotices();
-    function patchBindingInNode(atom, node) {
-      if (atom) patchAtom(atom, node.store, atoms, transform);
+    function patchBindingInNode(binding, node) {
+      if (!binding) return binding;
+      if (!bindings.has(binding)) {
+        // Keep the original in the app's cache. Returning a graph-derived
+        // signal preserves its subscriptions and lets readers already holding
+        // our signal recover the original value when the tweak stops.
+        if (node.graph) patchSignal(binding, node.graph, bindings, transform);
+        else patchAtom(binding, node.store, bindings, transform);
+      }
+      return bindings.get(binding).binding;
     }
     function resolve(node, chain, ...args) {
       const binding = Reflect.apply(originalResolve, this, [node, chain, ...args]);
       if (!stopped) {
         let scopeNode = node;
         while (scopeNode && scopeNode.token !== selector.scope) scopeNode = scopeNode.parent;
-        patchBindingInNode(binding, scopeNode ?? chain.get(selector.scope.id));
+        return patchBindingInNode(binding, scopeNode ?? chain.get(selector.scope.id));
       }
       return binding;
     }
@@ -298,9 +326,9 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
       for (const restore of resolvers.values()) restore();
       for (const restore of clients.values()) restore();
       clients.clear();
-      for (const restore of usageAtoms.values()) restore();
+      for (const { restore } of usageAtoms.values()) restore();
       usageAtoms.clear();
-      for (const restore of presentationAtoms.values()) restore();
+      for (const { restore } of presentationAtoms.values()) restore();
       presentationAtoms.clear();
     },
   };
