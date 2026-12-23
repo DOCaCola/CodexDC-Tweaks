@@ -387,13 +387,20 @@ async function checkSnapshots(p: ReturnType<typeof page>, graph: ReturnType<type
   const { exhausted, inputLock, raw, usageSignal } = mountSignals(p, graph, snapshot());
   const inputGetter = inputLock.getter;
   const usageGetter = usageSignal.getter;
+  const { selector, presentationSelector, node, chain } = p.usage;
+  function checkBindings() {
+    assert.equal(selector.resolve(node, chain), inputLock);
+    assert.equal(presentationSelector.resolve(node, chain), usageSignal);
+  }
   const inputStates: boolean[] = [];
+  const usageStates: object[] = [];
   const inputListener = inputLock.subscribe(() => inputStates.push(inputLock.get()));
-  const usageListener = usageSignal.subscribe(() => {});
+  const usageListener = usageSignal.subscribe(() => usageStates.push(usageSignal.get()));
   assert.equal(inputLock.latest(), true);
   assert.equal(usageSignal.latest(), raw.get());
   const state = await p.configure();
   assert.equal(state.status, "active", state.error);
+  checkBindings();
   assert.deepEqual(inputStates, [false]);
   assert.equal(exhausted.get(), true);
   const mounted = usageSignal.get();
@@ -413,17 +420,34 @@ async function checkSnapshots(p: ReturnType<typeof page>, graph: ReturnType<type
   assert.equal(api.getMetadata(refreshed).result.data.rate_limit_upsell, undefined);
   assert.ok(latest.data.rate_limit_upsell);
 
+  usageStates.length = 0;
   latest = { ...usageResult(), isFetching: true };
   raw.set(snapshot());
   const visible = usageSignal.get() as ReturnType<typeof usageResult>;
+  assert.equal(usageStates.length, 1);
+  assert.equal(usageStates[0], visible);
   assert.equal(visible.isFetching, true);
   assert.equal(visible.data.rate_limit_upsell, undefined);
   assert.equal(visible.refetch, latest.refetch);
   assert.ok(api.getMetadata(raw.get()).result.data.rate_limit_upsell);
   await p.configure(false);
+  checkBindings();
   assert.deepEqual(inputStates, [false, true]);
+  assert.equal(usageStates.length, 2);
+  assert.equal(usageStates[1], raw.get());
   assert.equal(inputLock.getter, inputGetter);
   assert.equal(usageSignal.getter, usageGetter);
+  assert.equal(usageSignal.get(), raw.get());
+
+  // Mounted readers keep their original subscriptions across a tweak reload.
+  const replacement = await p.configure(true, "replacement");
+  assert.equal(replacement.status, "active", replacement.error);
+  checkBindings();
+  assert.deepEqual(inputStates, [false, true, false]);
+  assert.equal(usageStates.length, 3);
+  assert.equal(usageStates[2], usageSignal.get());
+  assert.equal((usageSignal.get() as ReturnType<typeof usageResult>).data.rate_limit_upsell, undefined);
+  await p.configure(false, "replacement");
   assert.equal(usageSignal.get(), raw.get());
   inputListener();
   usageListener();
