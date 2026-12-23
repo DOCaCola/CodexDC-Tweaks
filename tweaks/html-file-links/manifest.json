@@ -1,0 +1,13 @@
+{
+  "id": "local.html-file-links",
+  "name": "External HTML Links",
+  "version": "0.1.0",
+  "description": "Open local HTML files using the browser selected under Local URL open destination.",
+  "iconUrl": "./icon.png",
+  "scope": "main",
+  "main": "index.js",
+  "permissions": ["codex-runtime"],
+  "githubRepo": "DOCaCola/CodexDC-Tweaks",
+  "author": "DOCaCola",
+  "minRuntime": ">=1.0.14"
+}
