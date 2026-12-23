@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { createContext, SourceTextModule } from "node:vm";
+import { normalize } from "node:path";
 import { extractFile, listPackage } from "@electron/asar";
 
 // Only run against a trusted local Desktop release. Evaluate the Rspack module
 // tables, then load the graph and query libraries without starting the app.
 export async function desktopRuntime(archive: string) {
-  const read = (file: string) => extractFile(archive, file).toString();
+  const read = (file: string) => extractFile(archive, normalize(file)).toString();
   const context = createContext({ console, queueMicrotask });
   const factories: Record<string, Function> = {};
   const html = read("webview/index.html");
@@ -13,7 +14,8 @@ export async function desktopRuntime(archive: string) {
     .filter(([, file]) => read("webview/" + file).includes(" as __webpack_require__}"));
   assert.equal(runtimeIds.length, 1, "Expected one Desktop runtime entry");
 
-  for (const file of listPackage(archive)) {
+  for (const entry of listPackage(archive)) {
+    const file = entry.replaceAll("\\", "/");
     if (!file.startsWith("/webview/assets/") || !file.endsWith(".js")) continue;
     const source = read(file.slice(1));
     if (!/createSignalReadTracker|stopEffectsAndRetire|\.windowMinutes===|usage-settings|reserve_enabled/.test(source)) continue;

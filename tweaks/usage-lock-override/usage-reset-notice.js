@@ -19,19 +19,26 @@ function configureUsageResetNotice({ key, owner, enabled }) {
   const inlineBanner = `div[aria-live="polite"]:has(> ${inlineCopy})`;
   const surface = `${liveRegion}, ${inlineBanner}`;
   const marker = "data-codexdc-hide-usage-reset-notice";
-  const datedTitle = /^you['’]re out of usage until (?:(?:[\p{L}\p{N}.,/\-]+ )+)?\d{1,2}:\d{2}(?: [ap]\.?m\.?)?\.?$/iu;
   const style = document.createElement("style");
   style.textContent = `[${marker}] { display: none !important; }`;
   document.head.append(style);
 
   let hidden = new Set();
-  function matches(text) {
-    return datedTitle.test(text.trim().replace(/\s+/gu, " "));
-  }
+  // Work also renders reset notices from its own send banner, independently
+  // of the account usage query. Identify the banner before translation.
   function isUsageBanner(element) {
-    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (node.parentElement.closest(surface) === element && matches(node.data)) return true;
+    const key = Object.keys(element).find(name => name.startsWith("__reactFiber$"));
+    for (let fiber = element[key]; fiber; fiber = fiber.return) {
+      if (!fiber.memoizedProps?.bannerInfo && !fiber.alternate?.memoizedProps?.bannerInfo) continue;
+      // The DOM node can retain the previous render's fiber after a commit.
+      let root = fiber;
+      while (root.return) root = root.return;
+      const current = root.alternate && root.stateNode.current === root.alternate ? fiber.alternate : fiber;
+      const props = current?.memoizedProps;
+      const banner = props?.bannerInfo;
+      return banner?.name === "tpp_send" && !props.isWorkPolicyViolation &&
+        (props.sendBlockReason === "codex_rate_limit" || props.sendBlockReason === "usage_limit" ||
+          (props.sendBlockReason == null && !!banner.metadata?.included_usage_reset_at));
     }
     return false;
   }

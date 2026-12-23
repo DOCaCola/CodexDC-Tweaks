@@ -207,6 +207,7 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
   // The original snapshot owns tracking, suspense, errors and cache updates.
   function snapshotFilter(api, filter) {
     const views = new WeakMap();
+    const sources = new WeakMap();
     function metadata(snapshot) {
       const meta = api.getMetadata(snapshot);
       if (typeof meta?.getCurrentSnapshot !== "function" || typeof meta.getChangeProperties !== "function") {
@@ -214,14 +215,21 @@ async function configureUsageLocks({ key, owner, enabled }, findUsageModules, lo
       }
       return meta;
     }
+    // Both subscribers and imperative reads compare the result passed to
+    // createSnapshot. Keep the original metadata for the next observer read.
+    function filtered(snapshot) {
+      const result = present(snapshot, filter);
+      sources.set(result, metadata(snapshot));
+      return result;
+    }
     return (snapshot) => {
       if (views.has(snapshot)) return views.get(snapshot);
-      const meta = metadata(snapshot);
-      const view = api.createSnapshot(snapshot, {
-        view: current => present(current, filter),
+      const result = filtered(snapshot);
+      const meta = sources.get(result);
+      const view = api.createSnapshot(result, {
         trackResult: result => result,
-        getCurrentResult: (current, read) => metadata(current).getCurrentSnapshot(read),
-        getBehavior: current => metadata(current).behavior,
+        getCurrentResult: (current, read) => filtered(sources.get(current).getCurrentSnapshot(read)),
+        getBehavior: current => sources.get(current).behavior,
         notifyOnChangeProps: meta.getChangeProperties(),
         notifyOnError: meta.notifyOnError,
       });

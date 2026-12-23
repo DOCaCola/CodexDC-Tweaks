@@ -336,14 +336,13 @@ function snapshotApi() {
     createSubscriberSignal() {},
     getMetadata: (value: object) => metadata.get(value),
     createSnapshot(result: object, options: any) {
-      const view = options.view ? options.view(result) : result;
-      const snapshot = new Proxy(options.trackResult(view), {});
+      const snapshot = new Proxy(options.trackResult(result), {});
       let current = result, latest = snapshot;
       metadata.set(snapshot, {
         behavior: options.getBehavior(result),
         getChangeProperties: () => options.notifyOnChangeProps,
         notifyOnError: options.notifyOnError,
-        result: view,
+        result,
         getCurrentSnapshot: (read: object) => {
           const next = options.getCurrentResult(current, read);
           if (current !== next) {
@@ -372,6 +371,15 @@ function mountSignals(p: ReturnType<typeof page>, graph: ReturnType<typeof signa
 async function checkSnapshots(p: ReturnType<typeof page>, graph: ReturnType<typeof signalGraph>, api: ReturnType<typeof snapshotApi>) {
   const behavior = { suspense: false, throwOnError: true };
   const props = ["data", "isFetching"];
+  const exhaustedResult = usageResult("plus_rate_limit_reached");
+  const accountNotice = {
+    ...exhaustedResult,
+    data: {
+      ...exhaustedResult.data,
+      rate_limit_upsell: { ...exhaustedResult.data.rate_limit_upsell, title: "Dein Nutzungskontingent ist bis 3:02 PM aufgebraucht" },
+      ambient_usage: { default: { source: { kind: "unavailable" }, profile_subtext: "Out of usage", menu: { rows: [] } } },
+    },
+  };
   let latest = usageResult("usage_low", true);
   const readContext = { connect: true };
   const snapshot = () => api.createSnapshot(latest, {
@@ -411,9 +419,13 @@ async function checkSnapshots(p: ReturnType<typeof page>, graph: ReturnType<type
   assert.equal(meta.getCurrentSnapshot(readContext), mounted);
 
   // The observer can refresh during a render before the signal publishes.
-  latest = usageResult();
+  latest = accountNotice;
   const refreshed = meta.getCurrentSnapshot(readContext);
   assert.equal(refreshed.data.rate_limit_upsell, undefined);
+  assert.equal(refreshed.data.ambient_usage.default.source, undefined);
+  assert.equal(refreshed.data.ambient_usage.default.profile_subtext, undefined);
+  assert.equal(refreshed.data.ambient_usage.default.menu, accountNotice.data.ambient_usage.default.menu);
+  assert.equal(accountNotice.data.ambient_usage.default.source.kind, "unavailable");
   assert.equal(refreshed.data.rate_limit, latest.data.rate_limit);
   assert.equal(refreshed.refetch, latest.refetch);
   assert.equal(meta.getCurrentSnapshot(readContext), refreshed);
@@ -421,12 +433,13 @@ async function checkSnapshots(p: ReturnType<typeof page>, graph: ReturnType<type
   assert.ok(latest.data.rate_limit_upsell);
 
   usageStates.length = 0;
-  latest = { ...usageResult(), isFetching: true };
+  latest = { ...accountNotice, isFetching: true };
   raw.set(snapshot());
-  const visible = usageSignal.get() as ReturnType<typeof usageResult>;
+  const visible = usageSignal.get() as typeof accountNotice;
   assert.equal(usageStates.length, 1);
   assert.equal(usageStates[0], visible);
   assert.equal(visible.isFetching, true);
+  assert.equal(visible.data.ambient_usage.default.source, undefined);
   assert.equal(visible.data.rate_limit_upsell, undefined);
   assert.equal(visible.refetch, latest.refetch);
   assert.ok(api.getMetadata(raw.get()).result.data.rate_limit_upsell);
@@ -438,6 +451,7 @@ async function checkSnapshots(p: ReturnType<typeof page>, graph: ReturnType<type
   assert.equal(inputLock.getter, inputGetter);
   assert.equal(usageSignal.getter, usageGetter);
   assert.equal(usageSignal.get(), raw.get());
+  assert.equal((usageSignal.get() as typeof accountNotice).data.ambient_usage.default.source.kind, "unavailable");
 
   // Mounted readers keep their original subscriptions across a tweak reload.
   const replacement = await p.configure(true, "replacement");

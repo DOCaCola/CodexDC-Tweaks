@@ -26,17 +26,29 @@ function page(markup: string) {
 
 const mutations = () => new Promise(resolve => setImmediate(resolve));
 
+function attachBanner(element: Element, name = "tpp_send", reason: string | null = "codex_rate_limit") {
+  const props = { bannerInfo: { name, metadata: { included_usage_reset_at: "2026-12-23T14:02:00Z" } }, sendBlockReason: reason };
+  const owner = { memoizedProps: props, return: null };
+  Object.assign(element, { __reactFiber$test: { return: owner } });
+  return owner;
+}
+
 test("hides the entire reset banner and restores it when disabled", () => {
   const p = page(`
     <aside role="status" aria-live="polite" id="banner"><h3>${title}</h3>
       <p>Request more usage from your workspace admin.</p><button>Request credits</button></aside>
     <div id="quote">${title}</div>
-    <aside role="status" aria-live="polite" id="other">You’re out of image generations until Dec 9, 3:09 AM</aside>
+    <aside role="status" aria-live="polite" id="other">${title}</aside>
+    <aside role="status" aria-live="polite" id="policy">${title}</aside>
+    <aside role="status" aria-live="polite" id="unrelated">${title}</aside>
     <main id="composer"><textarea disabled></textarea></main>`);
   try {
+    attachBanner(p.document.getElementById("banner")!);
+    attachBanner(p.document.getElementById("other")!, "image_gen");
+    attachBanner(p.document.getElementById("policy")!, "tpp_send", "misalignment_policy_violation");
     assert.equal(p.setEnabled(true), "active");
     assert.equal(p.hidden("banner"), true);
-    for (const id of ["quote", "other", "composer"]) assert.equal(p.hidden(id), false);
+    for (const id of ["quote", "other", "policy", "unrelated", "composer"]) assert.equal(p.hidden(id), false);
     assert.equal(p.document.querySelector("textarea")?.disabled, true);
     assert.equal(p.document.querySelector("#banner button")?.textContent, "Request credits");
     p.setEnabled(true, "replacement");
@@ -52,9 +64,12 @@ test("handles banners mounted later and renders other announcements after reuse"
   const p = page("<main></main>");
   try {
     p.setEnabled(true);
-    p.document.querySelector("main")!.innerHTML = `<div role="status" aria-live="polite" id="banner"><span>${title}</span></div>`;
+    p.document.querySelector("main")!.innerHTML = `<div role="status" aria-live="polite" id="banner"><span>Dein Nutzungskontingent ist bis 3:02 PM aufgebraucht</span></div>`;
+    const owner = attachBanner(p.document.getElementById("banner")!, "tpp_send", "usage_limit");
     await mutations();
     assert.equal(p.hidden("banner"), true);
+    const alternate = { memoizedProps: {}, return: null };
+    Object.assign(owner, { alternate, stateNode: { current: alternate } });
     p.document.querySelector("#banner span")!.textContent = "Usage reset complete";
     await mutations();
     assert.equal(p.hidden("banner"), false);
@@ -67,6 +82,7 @@ test("hides inline banners including sibling actions without rewriting React's t
   try {
     const inline = p.document.getElementById("inline")!;
     const banner = p.document.getElementById("banner")!;
+    attachBanner(banner, "tpp_send", null);
     const text = p.document.createTextNode(title);
     inline.append(text, p.document.createTextNode(" See Usage & Billing."));
     p.setEnabled(true);
