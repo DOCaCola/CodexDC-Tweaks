@@ -5,13 +5,16 @@ const { existsSync, readFileSync, readdirSync, realpathSync, watch } = require("
 const { homedir } = require("node:os");
 const { basename, dirname, join } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
+const { isDeepStrictEqual } = require("node:util");
 const { parse } = require("./vendor/smol-toml.cjs");
 const { FEATURES, patchFeature, patchSource } = require("./features.js");
 const { discoverGates, createGateController } = require("./gates.js");
 const { createUsageController, fetchUsage } = require("./usage.js");
 
-const REGISTRY = Symbol.for("codexdc.codex-lb.capabilities");
-const BUNDLE_STATE = Symbol.for("codexdc.codex-lb.bundle");
+// A hot reload cannot replace checks already compiled into the main process.
+// Keep an older patch from enabling manual controls before the next restart.
+const REGISTRY = Symbol.for("codexdc.codex-lb.capabilities.v2");
+const BUNDLE_STATE = Symbol.for("codexdc.codex-lb.bundle.v2");
 const GATE_QUEUES = Symbol.for("codexdc.codex-lb.gate-queues");
 const USAGE_QUEUES = Symbol.for("codexdc.codex-lb.usage-queues");
 const REFRESH_INTERVAL_MS = 15 * 60 * 1000;
@@ -108,7 +111,35 @@ function describe(capabilities) {
   return entries.map(([id, models]) => id + " (" + ([...models].sort().join(", ") || "no models") + ")").join(", ") || "no capabilities";
 }
 
-function createRegistry({ fetch, readConfig, env, log }) {
+// Both prediction lists can contain aliases. The Codex catalog carries the
+// serving model's metadata through redirects, including codex-lb's marker on
+// source models. Only use this for sampling options, never for eligibility.
+async function nativePredictionModels(fetch, provider, clientVersion, automatic, log) {
+  const native = new Set();
+  if (!automatic?.size) return native;
+  try {
+    const response = await fetch(providerUrl(provider, "/models", { client_version: clientVersion }), {
+      headers: provider.headers,
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+    });
+    if (!response.ok) throw Error("HTTP " + response.status);
+    const { models } = await response.json();
+    const catalog = new Map(models.map(model => [model.slug, model.model_provider]));
+    for (const model of automatic) {
+      if (!catalog.has(model)) {
+        log.warn("codex-lb: " + model + " missing from " + provider.id + " catalog, inheriting parent settings");
+      } else if (catalog.get(model) !== "codex-lb") {
+        native.add(model);
+      }
+    }
+  } catch (error) {
+    log.warn("codex-lb: cannot read " + provider.id + " model catalog, inheriting parent settings", error.message);
+  }
+  return native;
+}
+
+function createRegistry({ fetch, readConfig, env, log, clientVersion }) {
+  let nativeModels = new Map();
   let confirmed = new Map();
   let endpoints = new Map();
   let defaultProvider = "openai";
@@ -133,11 +164,19 @@ function createRegistry({ fetch, readConfig, env, log }) {
     }
     const results = await Promise.all(providers.map(async (provider) => {
       try {
-        return { id: provider.id, capabilities: await probeProvider(fetch, provider) };
+        const capabilities = await probeProvider(fetch, provider);
+        const native = await nativePredictionModels(fetch, provider, clientVersion, capabilities?.get("composer_predictions"), log);
+        return { id: provider.id, capabilities, native };
       } catch (error) {
         if (!(error instanceof TransientProbeError)) throw error;
-        log.warn("codex-lb: provider " + provider.id + " unreachable, keeping its last state", error.message);
-        return { id: provider.id, capabilities: confirmed.get(provider.id) ?? null };
+        // Model grants belong to a specific endpoint and API key, not the provider alias.
+        const unchanged = isDeepStrictEqual(endpoints.get(provider.id), provider);
+        log.warn("codex-lb: provider " + provider.id + " unreachable" + (unchanged ? ", keeping its last state" : ""), error.message);
+        return {
+          id: provider.id,
+          capabilities: unchanged ? confirmed.get(provider.id) : null,
+          native: unchanged ? nativeModels.get(provider.id) : undefined,
+        };
       }
     }));
     if (run !== generation) return;
@@ -150,12 +189,22 @@ function createRegistry({ fetch, readConfig, env, log }) {
     }
     const previous = signature(confirmed) + "; default " + defaultProvider;
     endpoints = new Map(providers.filter(({ id }) => next.has(id)).map((provider) => [provider.id, provider]));
+    nativeModels = new Map(results.map(({ id, native }) => [id, native]));
     confirmed = next;
     defaultProvider = configuredDefault;
     if (signature(confirmed) + "; default " + defaultProvider !== previous) for (const listener of listeners) listener();
   }
 
   return {
+    // Only public model IDs cross into the page. Headers and provider URLs stay here.
+    predictionModels: () => [...confirmed].flatMap(([id, capabilities]) => {
+      const models = new Set([
+        ...(capabilities.get("composer_predictions") ?? []),
+        ...(capabilities.get("composer_predictions_manual") ?? []),
+      ]);
+      return models.size ? [[id, [...models].sort()]] : [];
+    }),
+    isNativePredictionModel: (providerId, model) => nativeModels.get(providerId)?.has(model) === true,
     has: (providerId, capability, model) => confirmed.get(providerId)?.get(capability)?.has(model) === true,
     offers: (capability) => [...confirmed.values()].some((capabilities) => (capabilities.get(capability)?.size ?? 0) > 0),
     // Confirmed providers offering the capability for some model, with the endpoint Codex uses for them.
@@ -232,6 +281,19 @@ function installBundlePatch(log, buildDir, onApplied, cache = require.cache) {
   };
 }
 
+function registerPredictionMode(api, host, registry) {
+  registry.automatic = api.storage.get("predictionMode", "automatic") === "automatic";
+  api.ipc.handle("prediction-mode", mode => {
+    if (mode !== undefined) {
+      if (mode !== "automatic" && mode !== "manual") throw new Error("Invalid prediction mode");
+      api.storage.set("predictionMode", mode);
+      registry.automatic = mode === "automatic";
+    }
+    return registry.automatic ? "automatic" : "manual";
+  });
+  return () => host.ipcMain.removeHandler("codexpp:" + api.manifest.id + ":prediction-mode");
+}
+
 let active;
 
 function start(api) {
@@ -243,6 +305,7 @@ function start(api) {
   const fetch = (url, init) => fetchWhenAllowed((...args) => host.net.fetch(...args), url, init);
   const registry = createRegistry({
     fetch,
+    clientVersion: host.app.getVersion(),
     readConfig: () => {
       try {
         return readFileSync(configPath, "utf8");
@@ -254,6 +317,7 @@ function start(api) {
     env,
     log: api.log,
   });
+  const removeMode = registerPredictionMode(api, host, registry);
   globalThis[REGISTRY] = registry;
 
   // A feature's interface appears only when its main-bundle patch is in effect
@@ -262,8 +326,11 @@ function start(api) {
   const gateController = createGateController(host, api.log, (globalThis[GATE_QUEUES] ??= new WeakMap()));
   const updateGates = () => {
     const applied = globalThis[BUNDLE_STATE]?.applied ?? [];
-    const enabled = [...gates].filter(([capability]) => applied.includes(capability) && registry.offers(capability));
-    void gateController.update(enabled.map(([, gate]) => gate));
+    const models = registry.predictionModels();
+    const enabled = [...gates].filter(([capability]) => applied.includes(capability) &&
+      (capability === "composer_predictions" ? models.length > 0 : registry.offers(capability)));
+    void gateController.update(enabled.map(([, gate]) => gate),
+      enabled.some(([id]) => id === "composer_predictions") ? models : []);
   };
   // The usage popover replaces the rail's usage menu while a provider offers usage.
   const usage = createUsageController({
@@ -303,6 +370,7 @@ function start(api) {
   host.app.whenReady().then(refresh);
 
   active = () => {
+    removeMode();
     uninstallBundlePatch();
     unsubscribe();
     const stopped = Promise.all([gateController.stop(), usage.stop()]);
@@ -323,5 +391,5 @@ function stop() {
 module.exports = {
   start,
   stop,
-  __test: { codexConfigPath, customProviders, providerUrl, defaultProviderId, fetchWhenAllowed, probeProvider, createRegistry, installBundlePatch },
+  __test: { registerPredictionMode, codexConfigPath, customProviders, providerUrl, defaultProviderId, fetchWhenAllowed, probeProvider, createRegistry, installBundlePatch },
 };

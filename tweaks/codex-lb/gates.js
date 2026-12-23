@@ -5,6 +5,9 @@ const { join } = require("node:path");
 const { createHash, randomUUID } = require("node:crypto");
 const { configureFeatureGates } = require("./feature-gates.js");
 
+const { predictionBindings } = require("./prediction-native.js");
+const { configurePredictions, predict } = require("./prediction-page.js");
+
 const STATE_KEY = "__codexdcCodexLbFeatureGates__";
 const CACHE_KEY = "gates";
 const READ_CONCURRENCY = 16;
@@ -77,6 +80,7 @@ function createGateController(host, log, queues) {
   const owner = randomUUID();
   const pages = new Map();
   let gates = [];
+  let models = [];
 
   function enqueue(contents) {
     const previous = queues.get(contents) ?? Promise.resolve();
@@ -85,6 +89,9 @@ function createGateController(host, log, queues) {
       const args = JSON.stringify({ key: STATE_KEY, owner, gates });
       const result = await contents.executeJavaScript("(" + configureFeatureGates + ")(" + args + ")");
       if (result.status === "failed") log.error("codex-lb: feature gate override failed", result.error);
+      if (contents.isDestroyed() || !isAppPage(contents.getURL())) return;
+      const config = JSON.stringify({ owner, models: result.status === "failed" ? [] : models });
+      await contents.executeJavaScript(`(${configurePredictions})(${config},${predictionBindings},${predict})`);
     }).catch((error) => {
       if (!contents.isDestroyed()) log.error("codex-lb: feature gate override failed", error);
     });
@@ -107,15 +114,17 @@ function createGateController(host, log, queues) {
   for (const contents of host.webContents.getAllWebContents()) attach(contents);
 
   return {
-    update(next) {
+    update(next, nextModels) {
       const sorted = [...next].sort();
-      if (sorted.join() === gates.join()) return Promise.resolve();
+      if (sorted.join() === gates.join() && JSON.stringify(nextModels) === JSON.stringify(models)) return Promise.resolve();
+      models = nextModels;
       gates = sorted;
       return Promise.all([...pages.keys()].map(enqueue));
     },
     async stop() {
       host.app.removeListener("web-contents-created", created);
       gates = [];
+      models = [];
       const pending = [];
       for (const [contents, { ready, destroyed }] of pages) {
         contents.removeListener("dom-ready", ready);

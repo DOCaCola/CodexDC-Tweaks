@@ -174,3 +174,25 @@ test("a spare window for popped-out tabs cannot hold up stopping the tweak", asy
   assert.equal(await Promise.race([stopped, new Promise(resolve => setTimeout(resolve, 200, false))]), true);
   assert.equal(scripts, 0);
 });
+
+test("a manual prediction persists without a second request and a newer manual abstention retires it", async t => {
+  const app = install();
+  t.after(() => app.close());
+  const { predict } = require("../tweaks/codex-lb/prediction-page.js");
+  const manual = { ...prediction, generationTrigger: "manual" };
+  let reply: any = manual;
+  const state = {
+    editor: {}, account: "account", user: "user", target: key[3], client: new QueryClient(),
+    service: { requestUserMessagePrediction: async () => reply },
+  };
+  assert.equal(await predict(() => state), "suggested");
+  state.client = app.restart();
+  assert.deepEqual(await state.client.fetchQuery({ ...options, queryFn: () => assert.fail("unexpected fetch") }), manual);
+  reply = { ...manual, text: null, requestedAt: "2026-12-01T09:00:00Z" };
+  new QueryClient().setQueryData(key, reply);
+  assert.equal(app.storage.length, 1);
+  reply.requestedAt = "2026-12-01T11:00:00Z";
+  assert.equal(await predict(() => state), "empty");
+  assert.equal(app.storage.length, 0);
+  assert.equal(await app.restart().fetchQuery(options), null);
+});

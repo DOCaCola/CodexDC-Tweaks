@@ -14,19 +14,55 @@ it applies to, and a feature is enabled only for threads on one of those models:
 
 | Capability | Desktop feature |
 | --- | --- |
-| `composer_predictions` | Predicts your next message in the composer |
+| `composer_predictions` | Offers automatic and on-demand suggestions |
+| `composer_predictions_manual` | Adds models available only on demand |
 | `usage` | Shows codex-lb's quota pools behind the usage icon in the navigation rail |
 
-codex-lb decides the model list. For composer predictions it currently offers
-only its native OpenAI models, so threads on Claude or OpenRouter models keep
-predictions off.
+## Composer predictions
 
-While a codex-lb provider offers composer predictions, the tweak makes the
-"Show predictions" setting available even when OpenAI's prediction rollout has
-not reached the signed-in account. Turn the setting on to use predictions.
-OpenAI's prediction configuration still decides the prompt, the reasoning effort
-and the excluded models. Threads on the built-in `openai` provider keep OpenAI's
-rollout decision.
+Enable **Show predictions** in Desktop. In a local chat with an eligible model,
+wait for the turn to finish and click the sparkle beside the composer controls,
+or enter `/predict` on its own. Press Tab to accept the suggestion and edit it
+before sending. The command uses the focused chat and never submits a message.
+Start with an empty composer. A draft, an attachment, or plan mode prevents
+a request. If you type or switch chats while waiting, the suggestion is discarded.
+
+In codex-lb, the operator chooses a mode for each model under **Settings →
+Models**. Desktop follows the capability lists returned for the current API key.
+The same rules apply to native OpenAI, Claude, OpenRouter and Antigravity models.
+
+| Server mode | Capability membership | Desktop can request a prediction |
+| --- | --- | --- |
+| Automatic | `composer_predictions` | After a turn, on catch-up or on request |
+| On demand | Only in `composer_predictions_manual` | On request |
+| Off | Neither list | Never |
+
+If the manual list is absent or empty, only models in `composer_predictions`
+are eligible. The **codex-lb predictions** tweak setting defaults to **Automatic**,
+which follows the server policy. Choose **On demand** to stop all background
+predictions through codex-lb. Turning off **Show predictions** disables both
+controls. Desktop keeps its own policy for the built-in `openai` provider.
+
+Every manual prediction and every automatic prediction on a routed model
+inherits the thread model, reasoning effort, tools (including MCP) and
+`tool_choice`. Native OpenAI automatic predictions keep Desktop's normal effort
+and MCP settings. When a provider offers automatic predictions, the tweak reads
+its Codex model catalog at `<base_url>/models?client_version=…` during capability
+refresh. The catalog's `model_provider` marker identifies routed models even
+through redirects. If the catalog or model is missing, the tweak logs a warning
+and preserves the parent settings.
+
+Desktop supplies the prompt, checks excluded models and applies its normal
+safety decision. The CLI includes the source thread ID (`forked_from_thread_id`)
+and trigger in the turn metadata for the fork. Each new click after completion
+can consume quota. Simultaneous clicks share a request. The tweak never retries
+a failed prediction automatically.
+
+Remember Predictions can optionally restore a manual suggestion for the same
+account, host, chat and latest turn after restarting. Restoring it uses no quota.
+A fresh manual abstention retires the earlier stored suggestion for that turn.
+
+## Usage
 
 While a codex-lb provider offers `usage`, the usage icon in the navigation rail
 opens a codex-lb popover instead of the signed-in account's usage menu. It reads

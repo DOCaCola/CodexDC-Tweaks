@@ -18,6 +18,7 @@ test("usage is offered by the providers that confirm it, with the default provid
       service: "codex-lb",
       capabilities: [{ id: "usage", models: ["gpt-6.1-sol"] }],
     },
+    "https://other.example/v1/models?client_version=1": { models: [{ slug: "gpt-6.1-sol" }] },
     "https://other.example/v1/codex-lb/capabilities": {
       object: "codex_lb.capabilities",
       service: "codex-lb",
@@ -25,6 +26,7 @@ test("usage is offered by the providers that confirm it, with the default provid
     },
   };
   const registry = createRegistry({
+    clientVersion: "1",
     fetch: async (url: string) => ({ status: 200, ok: true, json: async () => documents[url] }),
     readConfig: () => [
       'profile = "lb"',

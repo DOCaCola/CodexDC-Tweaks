@@ -13,20 +13,21 @@ const { discoverGates } = require("../tweaks/codex-lb/gates.js");
 const { configureFeatureGates } = require("../tweaks/codex-lb/feature-gates.js");
 const { parse } = require("../tweaks/codex-lb/vendor/smol-toml.cjs");
 
-const REGISTRY = Symbol.for("codexdc.codex-lb.capabilities");
-const BUNDLE_STATE = Symbol.for("codexdc.codex-lb.bundle");
+const REGISTRY = Symbol.for("codexdc.codex-lb.capabilities.v2");
+const BUNDLE_STATE = Symbol.for("codexdc.codex-lb.bundle.v2");
 // Shape of the prediction code in a Codex desktop main-process chunk: the remote
 // config check behind the settings row, the run gate, and the eligibility check.
 const PREDICTION_CODE = [
+  'class Controller{request(e,r,n,i){return this.queries.fetchQuery({queryKey:[r,n,i],queryFn:({signal:r})=>this.runPrediction(e,r)})}}',
   "class P{constructor(c){this.controller=c}async isEnabledByRemoteConfig(){return(await this.controller.getConfig())?.is_enabled===!0}}",
   'function supports(version,capability){return capability==="threadSample"||capability==="threadSampleModelOverride"}',
   'const api={supports}',
-  'async function FRe({client:e,threadId:t,latestTurnId:r,generationTrigger:n,prompt:i,promptVersion:s,configuredModel:m,configuredReasoningEffort:a,unsupportedModels:o,interruptOnCancel:l=!1}){let f=await e.resumeThread(t),b=null;if(f.collaborationMode?.mode==="plan"?b="plan_mode":"openai"!==f.modelProvider?b="unsupported_provider":o?.includes(f.model)&&(b="unsupported_model"),null!=b)return b;let g=a??f.reasoningEffort;if(!supports(e.appServerVersion,"threadSample"))return null;let v=m&&supports(e.appServerVersion,"threadSampleModelOverride")?m:void 0;return v??"eligible"}',
-  'async function run(o,thread,n="live"){if(null==o)throw Error("Prediction configuration unavailable");if(!o.is_enabled)return null;let l=("live"===n?o.live_sample_rate:o.catch_up_sample_rate)??1;if(l<1&&Math.random()>=l)return null;return FRe({client:{resumeThread:async()=>thread},threadId:1,latestTurnId:2,generationTrigger:n,prompt:4,promptVersion:5,configuredModel:o.prediction_model,configuredReasoningEffort:6,unsupportedModels:o.unsupported_models,interruptOnCancel:!1})}',
+  'async function FRe({client:e,threadId:t,latestTurnId:r,generationTrigger:n,prompt:i,promptVersion:s,configuredModel:m,configuredReasoningEffort:a,unsupportedModels:o,interruptOnCancel:l=!1}){let f=await e.resumeThread(t),b=null;if(f.collaborationMode?.mode==="plan"?b="plan_mode":"openai"!==f.modelProvider?b="unsupported_provider":o?.includes(f.model)&&(b="unsupported_model"),null!=b)return b;let g=a??f.reasoningEffort;if(!supports(e.appServerVersion,"threadSample"))return null;let v=m&&supports(e.appServerVersion,"threadSampleModelOverride")?m:void 0;const args={effort:a,threadSource:"composer_predictions",turnTrigger:"composer_predictions",responsesapiClientMetadata:{prediction_source_thread_id:t,prediction_source_turn_id:r,prediction_trigger:n},disableMcp:!0,};return e.sampleThread?e.sampleThread(args):v??"eligible"}',
+  'async function run(o,thread,n="live"){if(null==o)throw Error("Prediction configuration unavailable");if(!o.is_enabled)return null;let l=("live"===n?o.live_sample_rate:o.catch_up_sample_rate)??1;if(l<1&&Math.random()>=l)return null;return FRe({client:{resumeThread:async()=>thread,sampleThread:thread.sampleThread},threadId:1,latestTurnId:2,generationTrigger:n,prompt:4,promptVersion:5,configuredModel:o.prediction_model,configuredReasoningEffort:6,unsupportedModels:o.unsupported_models,interruptOnCancel:!1})}',
 ].join(";");
 
 function loadPredictionCode(source: string) {
-  return new Function(source + ";return {P,run}")();
+  return new Function(source + ";return {P,run,Controller}")();
 }
 
 function logger() {
@@ -52,6 +53,7 @@ test("predictions run for models codex-lb confirms and keep OpenAI's decision fo
   const disabled = { is_enabled: false, unsupported_models: ["old"] };
   const enabled = { is_enabled: true, unsupported_models: ["old"] };
   const registry = {
+    isNativePredictionModel: () => true,
     has: (provider: string, capability: string, model: string) =>
       provider === "codex-lb" && capability === "composer_predictions" && ["gpt-6.1-sol", "old"].includes(model),
     offers: (capability: string) => capability === "composer_predictions",
@@ -82,7 +84,7 @@ test("imported capability calls preserve the provider-specific sampling model", 
     assert.equal(applied.length, 1);
     const { run } = loadPredictionCode(source);
     const config = { is_enabled: true, prediction_model: "remote" };
-    await withRegistry({ has: (id: string) => id === "confirmed" }, async () => {
+    await withRegistry({ isNativePredictionModel: () => true, has: (id: string) => id === "confirmed" }, async () => {
       assert.equal(await run(config, { modelProvider: "confirmed" }), "eligible");
       assert.equal(await run(config, { modelProvider: "openai" }), "remote");
       assert.equal(await run(config, { modelProvider: "other" }), "unsupported_provider");
@@ -195,10 +197,12 @@ test("only providers that identify as codex-lb gain capabilities, per model", as
   };
   const answers = new Map<string, () => unknown>([
     ["https://lb.example/v1/codex-lb/capabilities", () => response(200, document)],
+    ["https://lb.example/v1/models?client_version=1", () => response(200, { models: document.capabilities[0].models.map(slug => ({ slug })) })],
     ["https://other.example/v1/codex-lb/capabilities", () => response(404)],
   ]);
   const log = logger();
   const registry = createRegistry({
+    clientVersion: "1",
     fetch: async (url: string) => answers.get(url)!(),
     readConfig: () => [
       "[model_providers.codex-lb]",
@@ -249,7 +253,8 @@ test("only providers that identify as codex-lb gain capabilities, per model", as
 test("the registry reports offered capabilities and notifies on changes", async () => {
   let models = ["gpt-6.1-sol"];
   const registry = createRegistry({
-    fetch: async () => response(200, {
+    clientVersion: "1",
+    fetch: async (url: string) => url.includes("/models?") ? response(200, { models: models.map(slug => ({ slug })) }) : response(200, {
       object: "codex_lb.capabilities",
       service: "codex-lb",
       capabilities: [{ id: "composer_predictions", models }],
@@ -447,7 +452,7 @@ test("the main-process chunk with a feature's code is patched once while it load
     assert.equal((Module.prototype as any)._compile, original);
     assert.equal(applied, 1);
 
-    const registry = { has: () => true, offers: () => true };
+    const registry = { isNativePredictionModel: () => true, has: () => true, offers: () => true };
     const config = { is_enabled: false, unsupported_models: [] };
     await withRegistry(registry, async () => {
       assert.equal(await patched(config, { modelProvider: "codex-lb" }), "eligible");
@@ -497,4 +502,179 @@ test("enabling after the chunk loaded asks for a restart", () => {
     delete (globalThis as any)[BUNDLE_STATE];
     rmSync(build, { recursive: true, force: true });
   }
+});
+
+test("manual-only models never sample on completion or catch-up and inherit the parent's settings", async () => {
+  const { run, P } = loadPredictionCode(patchSource(PREDICTION_CODE).source);
+  const registry = createRegistry({
+    clientVersion: "1",
+    fetch: async (url: string) => url.includes("/models?") ? response(200, { models: [{ slug: "native" }] }) : response(200, {
+      object: "codex_lb.capabilities", service: "codex-lb",
+      capabilities: [{ id: "composer_predictions_manual", models: ["claude", "openrouter", "antigravity"] }],
+    }),
+    readConfig: () => '[model_providers.lb]\nbase_url = "https://lb.example/v1"\nexperimental_bearer_token = "private"',
+    env: {}, log: logger(),
+  });
+  await registry.refresh();
+  assert.deepEqual(registry.predictionModels(), [["lb", ["antigravity", "claude", "openrouter"]]]);
+  const config = { is_enabled: false, prediction_model: "remote" };
+  const samples: any[] = [];
+  await withRegistry(registry, async () => {
+    assert.equal(await new P({ getConfig: async () => config }).isEnabledByRemoteConfig(), true);
+    for (const model of ["claude", "openrouter", "antigravity"]) {
+      const thread = { model, modelProvider: "lb", sampleThread: (args: unknown) => samples.push(args) };
+      for (const trigger of ["live", "catch_up"]) {
+        assert.equal(await run(config, thread, trigger), "unsupported_provider");
+      }
+      assert.equal(await run({ ...config, unsupported_models: [model] }, thread, "manual"), "unsupported_model");
+      assert.equal(await run(config, { ...thread, collaborationMode: { mode: "plan" } }, "manual"), "plan_mode");
+      assert.equal(await run(config, { ...thread, modelProvider: "other" }, "manual"), "unsupported_provider");
+      await run({ ...config, live_sample_rate: 0, catch_up_sample_rate: 0 }, thread, "manual");
+    }
+  });
+  assert.equal(samples.length, 3);
+  for (const args of samples) assert.deepEqual(args, {
+    threadSource: "composer_predictions", turnTrigger: "composer_predictions",
+    responsesapiClientMetadata: { prediction_source_thread_id: 1, prediction_source_turn_id: 2, prediction_trigger: "manual" },
+  });
+});
+
+test("on demand includes native codex-lb models and leaves built-in predictions alone", async () => {
+  const { run } = loadPredictionCode(patchSource(PREDICTION_CODE).source);
+  const config = { is_enabled: true };
+  const thread = { modelProvider: "lb", model: "native" };
+  const registry = { automatic: false, isNativePredictionModel: () => true, has: (id: string, cap: string) => id === "lb" && cap === "composer_predictions" };
+  await withRegistry(registry, async () => {
+    for (const trigger of ["live", "catch_up"]) {
+      assert.equal(await run(config, thread, trigger), "unsupported_provider");
+      assert.equal(await run(config, { modelProvider: "openai" }, trigger), "eligible");
+    }
+    assert.equal(await run(config, thread, "manual"), "eligible");
+    assert.equal(await run(config, { modelProvider: "openai" }, "manual"), "unsupported_provider");
+    registry.automatic = true;
+    const args = await run(config, { ...thread, sampleThread: (p: unknown) => p });
+    assert.equal(args.disableMcp, true);
+    assert.equal(args.effort, 6);
+  });
+});
+
+test("manual grants follow the union on every refresh, including older servers and empty lists", async () => {
+  const { run } = loadPredictionCode(patchSource(PREDICTION_CODE).source);
+  let manual: string[] | undefined;
+  const registry = createRegistry({
+    clientVersion: "1",
+    fetch: async (url: string) => url.includes("/models?") ? response(200, { models: [{ slug: "native" }] }) : response(200, {
+      object: "codex_lb.capabilities", service: "codex-lb",
+      capabilities: [
+        { id: "composer_predictions", models: ["native"] },
+        { id: "usage", models: ["routed", "unrelated"] },
+        ...(manual ? [{ id: "composer_predictions_manual", models: manual }] : []),
+      ],
+    }),
+    readConfig: () => '[model_providers.lb]\nbase_url = "https://lb.example/v1"',
+    env: {}, log: logger(),
+  });
+  const request = (model: string, trigger = "manual") => run({ is_enabled: false }, { modelProvider: "lb", model }, trigger);
+  await withRegistry(registry, async () => {
+    for (manual of [undefined, [], ["native", "routed"], [], ["routed"], undefined]) {
+      await registry.refresh();
+      const grantsRouted = manual?.includes("routed");
+      assert.deepEqual(registry.predictionModels(), [["lb", grantsRouted ? ["native", "routed"] : ["native"]]]);
+      assert.equal(await request("native"), "eligible");
+      assert.equal(await request("native", "live"), "eligible");
+      assert.equal(await request("routed"), grantsRouted ? "eligible" : "unsupported_provider");
+      assert.equal(await request("routed", "live"), "unsupported_provider");
+      assert.equal(await request("unrelated"), "unsupported_provider");
+    }
+  });
+});
+
+test("a failed refresh cannot transfer manual eligibility to a different API key", async () => {
+  const env = { LB_KEY: "first" };
+  let online = true;
+  const registry = createRegistry({
+    clientVersion: "1",
+    fetch: async () => online ? response(200, {
+      object: "codex_lb.capabilities", service: "codex-lb",
+      capabilities: [{ id: "composer_predictions_manual", models: ["routed"] }],
+    }) : response(503),
+    readConfig: () => '[model_providers.lb]\nbase_url = "https://lb.example/v1"\nenv_key = "LB_KEY"',
+    env, log: logger(),
+  });
+  await registry.refresh();
+  online = false;
+  await registry.refresh();
+  assert.deepEqual(registry.predictionModels(), [["lb", ["routed"]]]);
+  env.LB_KEY = "second";
+  await registry.refresh();
+  assert.deepEqual(registry.predictionModels(), []);
+  assert.equal(registry.has("lb", "composer_predictions_manual", "routed"), false);
+});
+
+test("operator lists control all triggers, while the serving model controls sampling settings across redirects", async () => {
+  const { run } = loadPredictionCode(patchSource(PREDICTION_CODE).source);
+  const automatic = ["gpt-redirect", "anthropic/claude", "openrouter/model", "antigravity/model", "gpt-native"];
+  const manual = ["gpt-manual"];
+  const off = ["gpt-off", "anthropic/off"];
+  const catalog = [...automatic, ...manual, ...off].map(slug =>
+    slug === "gpt-native" || manual.includes(slug) ? { slug } : { slug, model_provider: "codex-lb" });
+  let online = true;
+  const log = logger();
+  const requests: string[] = [];
+  const registry = createRegistry({
+    clientVersion: "26.1218.42203",
+    fetch: async (url: string, init: any) => {
+      requests.push(url + " " + init.headers.Authorization);
+      if (url.includes("/models?")) return online ? response(200, { models: catalog }) : response(503);
+      return response(200, {
+        object: "codex_lb.capabilities", service: "codex-lb",
+        capabilities: [
+          { id: "composer_predictions", models: automatic },
+          { id: "composer_predictions_manual", models: manual },
+        ],
+      });
+    },
+    readConfig: () => '[model_providers.lb]\nbase_url = "https://lb.example/v1"\nenv_key = "KEY"\nquery_params = { region = "eu" }',
+    env: { KEY: "mock" }, log,
+  });
+  const samples: any[] = [];
+  const request = (model: string, trigger: string) => run({ is_enabled: true }, {
+    modelProvider: "lb", model, sampleThread: (args: object) => samples.push(args),
+  }, trigger);
+  await registry.refresh();
+  assert.deepEqual(requests, [
+    "https://lb.example/v1/codex-lb/capabilities?region=eu Bearer mock",
+    "https://lb.example/v1/models?region=eu&client_version=26.1218.42203 Bearer mock",
+  ]);
+  assert.deepEqual(registry.predictionModels(), [["lb", [...automatic, ...manual].sort()]]);
+  await withRegistry(registry, async () => {
+    for (const trigger of ["live", "catch_up", "manual"]) {
+      for (const model of [...automatic, ...manual, ...off]) {
+        samples.length = 0;
+        await request(model, trigger);
+        if (off.includes(model) || (manual.includes(model) && trigger !== "manual")) {
+          assert.equal(samples.length, 0, model + " " + trigger);
+          continue;
+        }
+        const overrides = model === "gpt-native" && trigger !== "manual" ? { effort: 6, disableMcp: true } : {};
+        assert.deepEqual(samples, [{
+          ...overrides, threadSource: "composer_predictions", turnTrigger: "composer_predictions",
+          responsesapiClientMetadata: { prediction_source_thread_id: 1, prediction_source_turn_id: 2, prediction_trigger: trigger },
+        }], model + " " + trigger);
+      }
+    }
+    // A redirect can change without altering either eligibility list.
+    catalog[0] = { slug: "gpt-redirect" };
+    await registry.refresh();
+    await request("gpt-redirect", "live");
+    assert.equal(samples.at(-1).disableMcp, true);
+    online = false;
+    await registry.refresh();
+    samples.length = 0;
+    await request("gpt-redirect", "live");
+    assert.equal(samples.length, 1);
+    assert.equal("disableMcp" in samples[0], false);
+    assert.equal("effort" in samples[0], false);
+    assert.ok(log.entries.some(entry => entry.includes("inheriting parent settings")));
+  });
 });

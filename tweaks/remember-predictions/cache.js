@@ -31,11 +31,22 @@ function rememberPredictions(QueryCache, storage) {
   function save(query) {
     const prediction = query.state.data;
     const key = storageKey(query.queryKey);
-    if (!key || !matches(prediction, query.queryKey[3].latestTurnId)) return;
+    if (!key) return;
+    const turn = query.queryKey[3].latestTurnId;
+    // A completed manual regeneration can explicitly abstain. Retire only
+    // this turn's earlier suggestion, even if a different tab finishes late.
+    const abstained = prediction?.generationTrigger === "manual" &&
+      prediction.sourceTurnId === turn && prediction.text === null;
+    if (!abstained && !matches(prediction, turn)) return;
     const requested = Date.parse(prediction.requestedAt);
     if (!Number.isFinite(requested)) return;
     try {
       const turnKey = key + JSON.stringify(prediction.sourceTurnId);
+      if (abstained) {
+        const previous = read(key, turn);
+        if (previous && Date.parse(previous.requestedAt) <= requested) storage.removeItem(turnKey);
+        return;
+      }
       const value = JSON.stringify(prediction);
       if (storage.getItem(turnKey) === value) return;
       // Separate turn keys keep a late result in another window from overwriting

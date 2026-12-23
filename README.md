@@ -39,7 +39,9 @@ the shared local backend, so finish active tasks before using it.
 Remember Predictions keeps one suggestion per chat in this desktop profile.
 With Show predictions enabled, reopening a chat on the same account, host, and
 turn can display its saved suggestion immediately. New turns use the normal
-prediction flow. Suggestions are stored separately from chat history.
+prediction flow. Suggestions are stored separately from chat history. This
+also works with the [codex-lb prediction button and `/predict`](tweaks/codex-lb/README.md#composer-predictions).
+Remember Predictions is optional and never requests a prediction itself.
 
 Each tweak keeps its own manifest version and stable ID. The generated catalog
 pins an exact source commit and subdirectory. Local edited copies are not
@@ -50,6 +52,28 @@ silently replaced. CodexDC app maintenance is independent of these tweaks.
 Use Node 24, `npm ci`, then `npm test`.
 After committing source, `npm run catalog` generates `dist/index.json`.
 The catalog workflow tests and publishes that file as the `catalog` release asset.
+
+### Checking composer predictions against Desktop
+
+Run the offline checks on a trusted local Desktop build. Supply the directory
+containing both `app.asar` and `webview.asar`.
+
+```sh
+npm run test:prediction-desktop -- "$HOME/Applications/CodexDC.app/Contents/Resources"
+```
+
+The checks resolve the renderer bindings and run the installed prediction
+controller with a simulated provider, query cache and moderation response.
+
+On macOS, supply the path to the Desktop CLI as a second argument to also
+inspect WebSocket requests. The test starts an isolated CLI with a temporary
+home, a mock MCP tool and loopback-only networking. It checks the capability
+lists, fork metadata, inherited settings and request counts for automatic,
+on-demand and disabled models against a local mock server.
+
+```sh
+npm run test:prediction-desktop -- "$HOME/Applications/CodexDC.app/Contents/Resources" /absolute/path/to/codex
+```
 
 ### Checking Usage Lock Override against Desktop
 
