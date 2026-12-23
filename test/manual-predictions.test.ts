@@ -56,8 +56,11 @@ test("button and /predict act on the same empty editor, respect the master switc
     prediction: { Component: () => {}, props: { canShowPrediction: true } } };
   (footer as any).__reactFiber$x = { memoizedProps: props, return: { memoizedProps: { value: chain } } };
   const data: any = { target, account: "account", user: "user", provider: "lb", model: "claude", enabled: true, mode: {}, dismissed: null };
+  const stock = { id: "compact" };
+  let commands: any[] = [stock];
+  const commandList = { set(update: Function) { commands = Array.from(update(commands)); } };
   let watch: Function;
-  const live = { getOwnValue: () => null, queryClient: client, get: (k: string) => k === "target" && data.dismissed ? null : data[k],
+  const live = { resolve(k: string) { assert.equal(k, "commands"); return commandList; }, getOwnValue: () => null, queryClient: client, get: (k: string) => k === "target" && data.dismissed ? null : data[k],
     set: (k: string, value: any) => { data[k] = value; }, watch: (fn: Function) => { watch = fn; fn(live); return () => {}; } };
   let calls = 0;
   let next = Promise.withResolvers<any>();
@@ -66,9 +69,15 @@ test("button and /predict act on the same empty editor, respect the master switc
     assert.deepEqual({ ...args }, { ...target, generationTrigger: "manual" });
     return next.promise;
   } };
-  const refs = Object.fromEntries([...Object.keys(data), "services", "composer"].map(k => [k, ["api", k]]));
+  const subscriptions = new Set<(changed: boolean) => void>();
+  const onTransaction = (editor: object, listener: (changed: boolean) => void) => {
+    assert.equal(editor, view);
+    subscriptions.add(listener);
+    return () => subscriptions.delete(listener);
+  };
+  const refs = Object.fromEntries([...Object.keys(data), "services", "composer", "onTransaction", "commands", "jsx"].map(k => [k, ["api", k]]));
   const runtime = { m: {}, c: { api: { exports: { ...Object.fromEntries(Object.keys(data).map(k => [k,k])),
-    services: { cumberbatch: service }, composer: token } },
+    services: { cumberbatch: service }, composer: token, onTransaction, commands: "commands", jsx: (type: string, props: object) => ({ type, props }) } },
     scope: { exports: { scopeFor: () => ({ getOwnValue: live.getOwnValue, ...live }) } } } };
   const script = w.document.createElement("script");
   script.type = "module";
@@ -83,15 +92,24 @@ test("button and /predict act on the same empty editor, respect the master switc
   assert.ok(button);
   assert.equal(button.parentElement?.parentElement, footer.querySelector(".w-max"));
   assert.equal(calls, 0);
-  const entry = w.eval("(() => {const module = {};" + readFileSync("tweaks/codex-lb/entry.js", "utf8") + ";return module.exports})()");
-  let command: any;
-  const handle = { unregister() {} };
-  entry.start({ process: "renderer", composer: { slashCommands: { register(c: any) { command = c; return handle; } } },
-    settings: { register: () => handle } });
-  assert.equal(command.name, "predict");
+  assert.ok(button.classList.contains("enabled:hover:bg-primary-ghost-hover"));
+  assert.deepEqual(commands.map(c => c.id), ["compact", "predict"]);
+  const command = commands[1];
+  assert.equal(command.requiresEmptyComposer, true);
+  assert.equal(command.Icon({}).type, "svg");
+  // Desktop can restore or clear drafts without a DOM input event.
+  content.size = 8;
+  subscriptions.forEach(fn => fn(true));
+  await frame();
+  assert.equal(button.disabled, true);
+  content.size = 0;
+  subscriptions.forEach(fn => fn(true));
+  await frame();
+  assert.equal(button.disabled, false, "clearing the editor must re-enable the button");
+  assert.equal(calls, 0);
   button.click();
-  command.execute();
-  await settle();
+  command.onSelect();
+  await frame();
   assert.equal(calls, 1);
   next.resolve(result);
   await settle();
@@ -100,28 +118,43 @@ test("button and /predict act on the same empty editor, respect the master switc
   watch!(live);
   await frame();
   assert.equal(button.disabled, true);
-  command.execute();
-  await settle();
+  command.onSelect();
+  await frame();
   assert.equal(calls, 1);
+  assert.deepEqual(commands, [stock]);
   data.enabled = true;
+  watch!(live);
+  await frame();
+  assert.equal(commands.length, 2);
+  // A slash query is a draft while autocomplete is open. The native
+  // command must stay registered while the button is disabled.
   content.size = 4;
-  command.execute();
-  await settle();
+  subscriptions.forEach(fn => fn(true));
+  await frame();
+  assert.equal(button.disabled, true);
+  assert.equal(commands[1], command);
+  command.onSelect();
+  await frame();
   assert.equal(calls, 1);
-  content.size = 0;
   data.dismissed = "turn";
   next = Promise.withResolvers<any>();
-  command.execute();
-  await settle();
+  // Desktop clears the range before invoking a native action.
+  content.size = 0;
+  subscriptions.forEach(fn => fn(true));
+  commands[1].onSelect();
+  await frame();
   assert.equal(calls, 2);
   assert.equal(data.dismissed, null);
   content.size = 4;
   next.resolve({ ...result, text: "do not replace draft" });
   await settle();
   assert.deepEqual(client.getQueryData(key), result);
-  entry.stop();
+  await frame();
+  assert.equal(commands[1], command);
   configure({ ...config, models: [] });
+  assert.deepEqual(commands, [stock]);
   assert.equal(button.isConnected, false);
+  assert.equal(subscriptions.size, 0);
 });
 
 test("the mode selector persists immediately, survives restart and unregisters its handlers", async t => {
@@ -149,7 +182,7 @@ test("the mode selector persists immediately, survives restart and unregisters i
   };
   const handle = { unregister() { unregistered++; } };
   const stop = registerPredictionMode(api, host, registry);
-  entry.start({ process: "renderer", ipc: api.ipc, composer: { slashCommands: { register: () => handle } },
+  entry.start({ process: "renderer", ipc: api.ipc,
     settings: { register(s: any) { settings = s; return handle; } } });
   const unmount = settings.render(w.document.body);
   await settle();
@@ -164,7 +197,7 @@ test("the mode selector persists immediately, survives restart and unregisters i
   unmount();
   entry.stop();
   stop();
-  assert.equal(unregistered, 2);
+  assert.equal(unregistered, 1);
   assert.equal(removed, 1);
   const restarted = { automatic: true };
   registerPredictionMode(api, host, restarted)();

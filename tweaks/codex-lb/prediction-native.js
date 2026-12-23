@@ -32,7 +32,21 @@ function predictionBindings(factories) {
   const thread = factory('kind:"codex",threadId:', 'turnId:', 'parentEffort:', '"durable"');
   const [, details, model, provider, mode] = match(thread,
     /\.value\.conversationId,[$\w]+=[$\w]+\(([$\w]+)\.([$\w]+),[$\w]+\),[$\w]+=[$\w]+\(\1\.([$\w]+),[$\w]+\);return null==[$\w]+\|\|"openai"!==[$\w]+&&"local"!==[$\w]+\|\|[$\w]+\(\1\.([$\w]+),[$\w]+\)\?\.mode==="plan"/);
+  // The composer editor exposes document changes through its transaction
+  // plugin, including programmatic edits that do not emit browser input.
+  const transactions = factory('"transactionEventPlugin"', '"prosemirrorDispatchTransaction"');
+  const [, subscribe] = match(transactions,
+    /([$\w]+):function\([$\w]+,[$\w]+\)\{let\{eventTarget:[$\w]+\}=[^;]+\.transaction\.docChanged,/);
+  // Desktop merges composer-local commands, dynamic commands and app-wide
+  // commands in that order. Write only to the local list used by its hook.
+  const slash = factory("composer.slashCommands.dialogTitle", "setSlashCommands", "requiresEmptyComposer");
+  const [, local] = match(slash, /\.derived\$\(null,\(\)=>[$\w]+\([$\w]+\(([$\w]+)\),[$\w]+\([$\w]+\)\?\.commands\?\?\[\],/);
+  const [, commands] = match(slash, new RegExp("([\\w$]+):" + local.replaceAll("$", "\\$") + "(?=[,}])"));
+  const [, jsx] = match(composer, /\(0,([$\w]+)\.jsx\)/);
   const bindings = {
+    commands: [slash.id, commands],
+    jsx: imported(composer, jsx, "jsx"),
+    onTransaction: [transactions.id, subscribe],
     services: imported(composer, app, "appServices"),
     composer: imported(composer, token, scope),
     enabled: imported(composer, group, enabled),

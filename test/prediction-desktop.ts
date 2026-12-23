@@ -13,42 +13,82 @@ const require = createRequire(import.meta.url);
 const { FEATURES, patchSource } = require("../tweaks/codex-lb/features.js");
 const { predictionBindings } = require("../tweaks/codex-lb/prediction-native.js");
 const resources = process.argv[2] ?? join(homedir(), "Applications/CodexDC.app/Contents/Resources");
-function* scripts(archive: string) {
+function* assets(archive: string, extension = ".js") {
   const path = join(resources, archive + ".asar");
   for (const file of listPackage(path)) {
-    if (file.endsWith(".js")) yield extractFile(path, file.slice(1));
+    if (file.endsWith(extension)) yield extractFile(path, file.slice(1));
   }
 }
 
-test("all renderer call sites agree and prediction bindings resolve uniquely", () => {
-  const factories = {};
+test("the installed theme provides hover, pressed and focus colors for Predict", () => {
+  const states = [
+    ".enabled\\:hover\\:bg-primary-ghost-hover:enabled:hover",
+    ".enabled\\:active\\:bg-primary-ghost-active:enabled:active",
+    ".focus-visible\\:bg-primary-ghost-hover:focus-visible",
+  ];
+  for (const css of assets("webview", ".css")) {
+    if (states.every(rule => css.includes(rule + "{background-color:"))) return;
+  }
+  assert.fail("Desktop composer button state styles changed");
+});
+
+test("all renderer call sites agree and prediction bindings resolve uniquely", async () => {
+  const factories: Record<string, Function> = {};
   const sites: Set<string>[] = FEATURES[0].gate.patterns.map(() => new Set());
-  for (const bytes of scripts("webview")) {
+  for (const bytes of assets("webview")) {
     if (bytes.includes("cumberbatch")) {
       const source = bytes.toString();
       FEATURES[0].gate.patterns.forEach((pattern: RegExp, index: number) => {
         for (const match of source.matchAll(pattern)) sites[index].add(match.groups!.gate);
       });
     }
-    if (!["cumberbatch-has-accepted-prediction", "readCachedUserMessagePrediction", "resolveSubscriberSignal:"]
+    if (!["cumberbatch-has-accepted-prediction", "readCachedUserMessagePrediction", "resolveSubscriberSignal:", "transactionEventPlugin", "composer.slashCommands.dialogTitle"]
       .some(marker => bytes.includes(marker))) continue;
     const source = bytes.toString();
     const prefix = "export const __webpack_modules__=";
     const start = source.indexOf(prefix);
     assert.ok(start >= 0);
     // Evaluate the table of functions only. Never boot the chunk.
-    Object.assign(factories, runInNewContext(source.slice(start + prefix.length).replace(/^/, "const table=") + "\ntable"));
+    Object.assign(factories, runInNewContext(source.slice(start + prefix.length).replace(/^/, "const table=") + "\ntable", { Event, CustomEvent }));
   }
   assert.ok(sites.every(site => site.size === 1));
   assert.equal(new Set(sites.flatMap(site => [...site])).size, 1);
   const bindings = predictionBindings(factories);
   assert.equal(bindings.services[1], "appServices");
+  const [id, field] = bindings.onTransaction;
+  const exports: Record<string, any> = {};
+  const registry = Object.assign(() => ({ h: class { getState(state: object) { return state; } } }), {
+    d: (_: object, _getters: object, values: object) => Object.assign(exports, values),
+  });
+  factories[id]({}, exports, registry);
+  const eventTarget = new EventTarget();
+  const changes: boolean[] = [];
+  const stop = exports[field]({ state: { eventTarget } }, (changed: boolean) => changes.push(changed));
+  const dispatch = () => eventTarget.dispatchEvent(new CustomEvent("prosemirrorDispatchTransaction", { detail: true }));
+  dispatch();
+  stop();
+  dispatch();
+  assert.deepEqual(changes, [true]);
+  // Run Desktop's own action path with a mock selection, without starting
+  // a prediction. A slash action must see an already cleared query.
+  const actions = Object.values(factories).filter(factory =>
+    String(factory).includes("clearReplacementRange") && String(factory).includes('case"query-completion"'));
+  assert.equal(actions.length, 1);
+  const actionExports: Record<string, Function> = {};
+  actions[0]({}, actionExports, { d: Object.assign });
+  const [select] = Object.values(actionExports);
+  let draft = "/pre";
+  let invoked = false;
+  await select({ type: "action", run: () => { assert.equal(draft, ""); invoked = true; } },
+    { replacementRange: { from: 0, to: draft.length } },
+    { clearReplacementRange: ({ from, to }: any) => { draft = draft.slice(0, from) + draft.slice(to); } });
+  assert.equal(invoked, true);
   assert.notEqual(bindings.enabled[1], bindings.target[1]);
   assert.notEqual(bindings.target[1], bindings.dismissed[1]);
 });
 
 function desktopController() {
-  const chunks = [...scripts("app")].filter(b => b.includes("Prediction configuration unavailable"));
+  const chunks = [...assets("app")].filter(b => b.includes("Prediction configuration unavailable"));
   const matches = chunks.map(chunk => patchSource(chunk.toString())).filter(p => p.applied.length);
   assert.equal(matches.length, 1);
   const source = matches[0].source;

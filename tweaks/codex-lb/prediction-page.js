@@ -44,8 +44,15 @@ function configurePredictions({ owner, models }, discover, request, load = url =
   const footerSelector = "[data-composer-leading-controls]";
   const hidden = '[data-app-shell-active-page="false"],[inert],[hidden]';
   const entries = new Map();
+  const sparkle = "M10 4Q11 12 19 13Q11 14 10 22Q9 14 1 13Q9 12 10 4Z M19 1v8M15 5h8";
+  function Icon({ className }) {
+    return desktop.jsx("svg", {
+      className, width: 16, height: 16, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor",
+      strokeWidth: 1.7, strokeLinejoin: "round", "aria-hidden": true, children: desktop.jsx("path", { d: sparkle }),
+    });
+  }
   let allowed = new Map(models);
-  let frame, desktop, loading, stopped = false;
+  let desktop, loading, scheduled = false, stopped = false;
 
   async function connect() {
     const scripts = document.querySelectorAll('script[type="module"][src]');
@@ -93,14 +100,27 @@ function configurePredictions({ owner, models }, discover, request, load = url =
     const button = document.createElement("button");
     button.type = "button";
     button.dataset.codexlbPredict = "";
-    button.className = "flex size-7 shrink-0 items-center justify-center rounded-full text-token-text-secondary hover:bg-token-list-hover disabled:opacity-40";
-    button.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M10 4Q11 12 19 13Q11 14 10 22Q9 14 1 13Q9 12 10 4Z"/><path d="M19 1v8M15 5h8"/></svg>';
+    button.className = "flex size-7 shrink-0 items-center justify-center rounded-full text-token-text-secondary cursor-interaction enabled:hover:bg-primary-ghost-hover enabled:active:bg-primary-ghost-active focus-visible:bg-primary-ghost-hover disabled:opacity-40";
+    button.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="' + sparkle + '"/></svg>';
     const feedback = document.createElement("span");
     feedback.setAttribute("role", "status");
     feedback.className = "text-xs text-token-text-secondary";
     const slot = document.createElement("span");
     slot.className = "flex items-center gap-1";
     slot.append(button, feedback);
+    // Native autocomplete owns highlighting, keyboard navigation, selection
+    // and clearing the slash query before invoking this composer's action.
+    const commands = context.resolve(desktop.commands);
+    const command = {
+      id: "predict", title: "Predict", description: "Suggest a follow-up for this chat",
+      Icon, requiresEmptyComposer: true, onSelect: () => { void run(); },
+    };
+    let registered = false;
+    function register(enabled) {
+      if (registered === enabled) return;
+      commands.set(items => enabled ? [...items, command] : items.filter(item => item !== command));
+      registered = enabled;
+    }
     let running = false, disposed = false, timer;
     function inspect(live, props, reset) {
       const id = props.conversationId;
@@ -120,7 +140,7 @@ function configurePredictions({ owner, models }, discover, request, load = url =
       }
       const doc = editor.state.doc;
       if (doc.childCount !== 1 || doc.firstChild.type.name !== "paragraph" || doc.firstChild.content.size !== 0) {
-        return disabled("Clear the draft to predict a follow-up");
+        return { reason: "Clear the draft to predict a follow-up", hasDraft: true };
       }
       // Native dismissal masks the latest target until the next turn. Only
       // an explicit action can lift it, then Desktop rechecks eligibility.
@@ -136,12 +156,27 @@ function configurePredictions({ owner, models }, discover, request, load = url =
       const now = locate(footer);
       if (now?.scope === scope && now.editor === editor) return inspect(context, now.props, reset);
     }
+    // Keep tracking turn transitions even while a draft hides predictions.
     const unsubscribe = context.watch(live => {
-      inspect(live, initial.props, false);
+      const id = initial.props.conversationId;
+      live.get(desktop.provider, id);
+      live.get(desktop.model, id);
+      live.get(desktop.mode, id);
+      live.get(desktop.account);
+      live.get(desktop.user);
+      live.get(desktop.enabled);
+      live.get(desktop.dismissed);
+      live.get(desktop.target);
       schedule();
+    });
+    const unsubscribeEditor = desktop.onTransaction(editor, changed => {
+      if (changed) schedule();
     });
     function draw(props) {
       const state = inspect(context, props, false);
+      // The slash query itself is a draft. Desktop filters other drafts
+      // via requiresEmptyComposer, and run() checks again before sampling.
+      register(Boolean(state && (!state.reason || state.hasDraft)) && !running);
       if (!state) return slot.remove();
       const row = footer.querySelector(":scope > .grow-2 > .flex.w-max") ?? footer;
       // The activity indicator owns the last position. Never move it.
@@ -186,27 +221,24 @@ function configurePredictions({ owner, models }, discover, request, load = url =
     }
     button.onmousedown = e => e.preventDefault();
     button.onclick = () => { editor.focus(); void run(); };
-    function command(event) {
-      if (!read(false)) return;
-      event.preventDefault();
-      // ProseMirror processes the command deletion before we inspect its doc.
-      queueMicrotask(run);
-    }
-    editor.dom.addEventListener("codexlb:predict", command);
+    editor.dom.addEventListener("compositionstart", schedule);
+    editor.dom.addEventListener("compositionend", schedule);
     return {
       scope, editor, draw,
       dispose() {
         disposed = true;
+        unsubscribeEditor();
         unsubscribe();
         clearTimeout(timer);
-        editor.dom.removeEventListener("codexlb:predict", command);
+        register(false);
+        editor.dom.removeEventListener("compositionstart", schedule);
+        editor.dom.removeEventListener("compositionend", schedule);
         slot.remove();
       },
     };
   }
 
   function reconcile() {
-    frame = undefined;
     const visible = new Set([...document.querySelectorAll(footerSelector)].filter(f => !f.closest(hidden)));
     if (!desktop) {
       if (visible.size && !loading) loading = connect().catch(fail);
@@ -226,7 +258,13 @@ function configurePredictions({ owner, models }, discover, request, load = url =
     }
   }
   function schedule() {
-    if (!stopped && frame === undefined) frame = requestAnimationFrame(() => {
+    // Desktop pauses animation frames in background windows. A cleared
+    // composer must not stay disabled until some later input wakes it up.
+    if (stopped || scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => {
+      scheduled = false;
+      if (stopped) return;
       try { reconcile(); } catch (error) { fail(error); }
     });
   }
@@ -241,12 +279,9 @@ function configurePredictions({ owner, models }, discover, request, load = url =
   observer.observe(document.documentElement, {
     childList: true, subtree: true, attributes: true, attributeFilter: ["data-app-shell-active-page", "inert", "hidden"],
   });
-  document.addEventListener("input", schedule, true);
   function stop() {
     stopped = true;
     observer.disconnect();
-    cancelAnimationFrame(frame);
-    document.removeEventListener("input", schedule, true);
     for (const entry of entries.values()) entry.dispose();
     entries.clear();
     delete globalThis[key];
