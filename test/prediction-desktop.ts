@@ -42,7 +42,7 @@ test("all renderer call sites agree and prediction bindings resolve uniquely", a
         for (const match of source.matchAll(pattern)) sites[index].add(match.groups!.gate);
       });
     }
-    if (!["cumberbatch-has-accepted-prediction", "readCachedUserMessagePrediction", "resolveSubscriberSignal:", "transactionEventPlugin", "composer.slashCommands.dialogTitle"]
+    if (!["cumberbatch-has-accepted-prediction", "readCachedUserMessagePrediction", "resolveSubscriberSignal:", "transactionEventPlugin", "composer.slashCommands.dialogTitle", "clearReplacementRange", "releaseOnHide:"]
       .some(marker => bytes.includes(marker))) continue;
     const source = bytes.toString();
     const prefix = "export const __webpack_modules__=";
@@ -55,6 +55,9 @@ test("all renderer call sites agree and prediction bindings resolve uniquely", a
   assert.equal(new Set(sites.flatMap(site => [...site])).size, 1);
   const bindings = predictionBindings(factories);
   assert.equal(bindings.services[1], "appServices");
+  assert.equal(bindings.turnKeys[0], bindings.turnDetails[0]);
+  assert.notEqual(bindings.turnKeys[1], bindings.turnDetails[1]);
+  assert.ok(Object.values(factories).some(factory => String(factory).includes("releaseOnHide:") && String(factory).includes("TriggerDecorator")));
   const [id, field] = bindings.onTransaction;
   const exports: Record<string, any> = {};
   const registry = Object.assign(() => ({ h: class { getState(state: object) { return state; } } }), {
@@ -75,7 +78,7 @@ test("all renderer call sites agree and prediction bindings resolve uniquely", a
     String(factory).includes("clearReplacementRange") && String(factory).includes('case"query-completion"'));
   assert.equal(actions.length, 1);
   const actionExports: Record<string, Function> = {};
-  actions[0]({}, actionExports, { d: Object.assign });
+  actions[0]({}, actionExports, { d: (_: object, getters: object, values: object) => Object.assign(actionExports, getters, values) });
   const [select] = Object.values(actionExports);
   let draft = "/pre";
   let invoked = false;
@@ -140,9 +143,11 @@ function samplingMethod(source: string, registry: object, suppress: () => boolea
   };
   const helper = alias(/await ([$\w]+)\.[$\w]+\(this\.getConfig/);
   environment[helper] = { [alias(/await [$\w]+\.([$\w]+)\(this\.getConfig/)]: (value: any) => value };
-  environment[alias(/if\(!([$\w]+)\.[$\w]+\([$\w]+\.appServerVersion,"threadSample"/)] = {
-    [alias(/if\(![$\w]+\.([$\w]+)\([$\w]+\.appServerVersion,"threadSample"/)]: () => true,
-  };
+  const versionCheck = alias(/if\(!([$\w.]+)\([$\w]+\.appServerVersion,"threadSample"/);
+  const [module, field] = versionCheck.split(".");
+  environment[module] = field ? { [field]: () => true } : () => true;
+  const prompt = method.match(/prompt:([$\w]+)\.([$\w]+)\([$\w]+\),promptVersion:/);
+  if (prompt) environment[prompt[1]][prompt[2]] = (config: any) => config.prompt_with_schema;
   environment[alias(/([$\w]+)\.parse\(JSON\.parse/)] = { parse: (value: any) => value };
   environment[alias(/([$\w]+)\.safeParse\(this\.getSafetyPolicy/)] = {
     safeParse: () => ({ success: true, data: { ubl: ["suppress"] } }),

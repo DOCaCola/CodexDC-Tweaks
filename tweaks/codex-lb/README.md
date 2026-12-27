@@ -23,9 +23,15 @@ it applies to, and a feature is enabled only for threads on one of those models:
 Enable **Show predictions** in Desktop. In a local chat with an eligible model,
 wait for the turn to finish and click the sparkle beside the composer controls,
 or enter `/predict` on its own. Press Tab to accept the suggestion and edit it
-before sending. The command uses the focused chat and never submits a message.
+before sending. The sparkle and `/predict` are unavailable during an active
+turn or while a suggestion is ready. Dismiss the suggestion to request another.
+Hover over the sparkle to see why it is disabled.
+The command uses the focused chat and never submits a message.
 Start with an empty composer. A draft, an attachment, or plan mode prevents
-a request. If you type or switch chats while waiting, the suggestion is discarded.
+a request. If you type while waiting, the suggestion is discarded. If you leave
+the chat, the finished suggestion is kept there for up to 10 minutes. Enable
+Remember Predictions to keep it longer. It is dropped if the chat starts another
+turn, you switch accounts or you turn off **Show predictions**.
 
 In codex-lb, the operator chooses a mode for each model under **Settings →
 Models**. Desktop follows the capability lists returned for the current API key.

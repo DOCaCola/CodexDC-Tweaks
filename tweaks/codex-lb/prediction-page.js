@@ -1,18 +1,19 @@
 "use strict";
 
 // Runs in Desktop's page world. Keep the editor, account and turn together
-// across both awaits. An old result must never reach a different composer.
+// across both awaits. The query key names the account, chat and turn, so a
+// result that finishes after its chat was left is kept there for the return.
 async function predict(read) {
-  const start = read(true);
+  const start = read("start");
   if (!start?.target) return "unavailable";
   const { target, account, user, client, service, editor, provider, model } = start;
   const key = ["cumberbatch", account, user, target];
   function current() {
-    const next = read(false);
-    return next?.client === client && next.account === account && next.user === user &&
-      next.editor === editor && next.provider === provider && next.model === model &&
+    const next = read("validate");
+    if (next?.client !== client || next.account !== account || next.user !== user) return false;
+    return next.left || (next.editor === editor && next.provider === provider && next.model === model &&
       next.target?.hostId === target.hostId && next.target.threadId === target.threadId &&
-      next.target.latestTurnId === target.latestTurnId;
+      next.target.latestTurnId === target.latestTurnId);
   }
   const request = service.requestUserMessagePrediction({ ...target, generationTrigger: "manual" });
   let result;
@@ -44,6 +45,9 @@ function configurePredictions({ owner, models }, discover, request, load = url =
   const footerSelector = "[data-composer-leading-controls]";
   const hidden = '[data-app-shell-active-page="false"],[inert],[hidden]';
   const entries = new Map();
+  // Requests outlive the composer they started in. Returning to the chat
+  // shows the one still running for its latest turn.
+  const pending = new Set();
   const sparkle = "M10 4Q11 12 19 13Q11 14 10 22Q9 14 1 13Q9 12 10 4Z M19 1v8M15 5h8";
   function Icon({ className }) {
     return desktop.jsx("svg", {
@@ -70,6 +74,14 @@ function configurePredictions({ owner, models }, discover, request, load = url =
       .filter(fn => typeof fn === "function" && String(fn).includes("getOwnValue:"));
     if (scopes.length !== 1) throw Error("Unsupported Desktop composer scope");
     api.scopeFor = scopes[0];
+    const loaded = Object.entries(runtime.c);
+    const roots = new Set(loaded.map(([, mod]) => mod.exports?.createRoot).filter(fn => typeof fn === "function"));
+    const tooltips = new Set(loaded.filter(([id]) => String(runtime.m[id]).includes("releaseOnHide:"))
+      .flatMap(([, mod]) => Object.values(mod.exports))
+      .filter(fn => typeof fn === "function" && fn.TriggerDecorator && fn.Trigger && fn.Content));
+    if (roots.size !== 1 || tooltips.size !== 1) throw Error("Unsupported Desktop tooltip bindings");
+    [api.createRoot] = roots;
+    [api.Tooltip] = tooltips;
     desktop = api;
     schedule();
   }
@@ -97,17 +109,14 @@ function configurePredictions({ owner, models }, discover, request, load = url =
   function bind(footer, initial) {
     const { scope, chain, editor } = initial;
     const context = desktop.scopeFor(desktop.composer, chain, scope);
-    const button = document.createElement("button");
-    button.type = "button";
-    button.dataset.codexlbPredict = "";
-    button.className = "flex size-7 shrink-0 items-center justify-center rounded-full text-token-text-secondary cursor-interaction enabled:hover:bg-primary-ghost-hover enabled:active:bg-primary-ghost-active focus-visible:bg-primary-ghost-hover disabled:opacity-40";
-    button.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="' + sparkle + '"/></svg>';
+    const control = document.createElement("span");
+    const root = desktop.createRoot(control);
     const feedback = document.createElement("span");
     feedback.setAttribute("role", "status");
     feedback.className = "text-xs text-token-text-secondary";
     const slot = document.createElement("span");
     slot.className = "flex items-center gap-1";
-    slot.append(button, feedback);
+    slot.append(control, feedback);
     // Native autocomplete owns highlighting, keyboard navigation, selection
     // and clearing the slash query before invoking this composer's action.
     const commands = context.resolve(desktop.commands);
@@ -121,8 +130,18 @@ function configurePredictions({ owner, models }, discover, request, load = url =
       commands.set(items => enabled ? [...items, command] : items.filter(item => item !== command));
       registered = enabled;
     }
-    let running = false, disposed = false, timer;
-    function inspect(live, props, reset) {
+    let disposed = false, timer, renderedTitle;
+    function latestTurn(live, threadId) {
+      const thread = { hostId: "local", threadId };
+      if (live.get(desktop.threadStatus, thread)?.type === "active") return;
+      const key = live.get(desktop.turnKeys, thread)?.at(-1);
+      if (key) return live.get(desktop.turnDetails, key);
+    }
+    function requestId() {
+      const id = initial.props.conversationId;
+      return JSON.stringify([context.get(desktop.account), context.get(desktop.user), id, latestTurn(context, id)?.turnId]);
+    }
+    function inspect(live, props, phase) {
       const id = props.conversationId;
       const provider = live.get(desktop.provider, id);
       const model = live.get(desktop.model, id);
@@ -130,6 +149,9 @@ function configurePredictions({ owner, models }, discover, request, load = url =
       const disabled = reason => ({ reason });
       if (!live.get(desktop.enabled)) return disabled("Enable Show predictions in Desktop settings");
       if (live.get(desktop.mode, id)?.mode === "plan") return disabled("Unavailable in plan mode");
+      const turn = latestTurn(live, id);
+      const wait = "Wait for a completed turn";
+      if (!turn?.turnId || turn.status === "inProgress" || turn.status === "failed") return disabled(wait);
       const account = live.get(desktop.account);
       const user = live.get(desktop.user);
       const service = desktop.services.cumberbatch;
@@ -144,17 +166,28 @@ function configurePredictions({ owner, models }, discover, request, load = url =
       }
       // Native dismissal masks the latest target until the next turn. Only
       // an explicit action can lift it, then Desktop rechecks eligibility.
-      const dismissed = live.get(desktop.dismissed);
-      if (reset && dismissed) live.set(desktop.dismissed, null);
+      const dismissed = live.get(desktop.dismissed) === turn.turnId;
+      if (phase === "start" && dismissed) live.set(desktop.dismissed, null);
       const target = live.get(desktop.target);
-      if (!target && dismissed && !reset) return { dismissed };
-      if (!target || target.hostId !== "local" || target.threadId !== id) return disabled("Wait for a completed turn");
+      if (!target && dismissed && phase === "draw") return { dismissed };
+      if (!target || target.hostId !== "local" || target.threadId !== id || target.latestTurnId !== turn.turnId) return disabled(wait);
+      // Desktop shares this entry across automatic, restored and manual
+      // suggestions. A retry can unmask the old entry while awaiting its replacement.
+      if (!dismissed && phase !== "validate") {
+        const existing = live.queryClient.getQueryData(["cumberbatch", account, user, target]);
+        if (existing?.text && existing.sourceTurnId === turn.turnId) return disabled("A prediction is already available");
+      }
       return { provider, model, target, editor, client: live.queryClient, service, account, user };
     }
-    function read(reset) {
-      if (disposed || !footer.isConnected || footer.closest(hidden) || editor.isDestroyed) return;
-      const now = locate(footer);
-      if (now?.scope === scope && now.editor === editor) return inspect(context, now.props, reset);
+    function read(phase) {
+      const now = !disposed && footer.isConnected && !footer.closest(hidden) && !editor.isDestroyed && locate(footer);
+      if (now && now.scope === scope && now.editor === editor &&
+        now.props.conversationId === initial.props.conversationId) return inspect(context, now.props, phase);
+      // The account and master setting outlive this composer. Desktop cancels
+      // the request itself when the chat starts another turn.
+      if (phase === "validate" && !stopped && context.get(desktop.enabled)) {
+        return { left: true, client: context.queryClient, account: context.get(desktop.account), user: context.get(desktop.user) };
+      }
     }
     // Keep tracking turn transitions even while a draft hides predictions.
     const unsubscribe = context.watch(live => {
@@ -167,26 +200,44 @@ function configurePredictions({ owner, models }, discover, request, load = url =
       live.get(desktop.enabled);
       live.get(desktop.dismissed);
       live.get(desktop.target);
+      latestTurn(live, id);
       schedule();
     });
     const unsubscribeEditor = desktop.onTransaction(editor, changed => {
       if (changed) schedule();
     });
+    const unsubscribeCache = context.queryClient.getQueryCache().subscribe(({ type, query }) => {
+      if ((type === "added" || type === "updated" || type === "removed") && query.queryKey[0] === "cumberbatch") schedule();
+    });
     function draw(props) {
-      const state = inspect(context, props, false);
+      const state = inspect(context, props, "draw");
+      const running = pending.has(requestId());
       // The slash query itself is a draft. Desktop filters other drafts
       // via requiresEmptyComposer, and run() checks again before sampling.
       register(Boolean(state && (!state.reason || state.hasDraft)) && !running);
-      if (!state) return slot.remove();
+      if (!state) {
+        if (renderedTitle) root.render(null);
+        renderedTitle = undefined;
+        return slot.remove();
+      }
       const row = footer.querySelector(":scope > .grow-2 > .flex.w-max") ?? footer;
       // The activity indicator owns the last position. Never move it.
       if (slot.parentNode !== row) row.append(slot);
-      button.disabled = running || Boolean(state.reason);
       const title = running ? "Predicting…" : state.reason ?? "Predict next message · /predict";
-      if (button.title !== title) {
-        button.title = title;
-        button.setAttribute("aria-label", title);
-      }
+      if (title === renderedTitle) return;
+      renderedTitle = title;
+      const button = desktop.jsx("button", {
+        type: "button", "data-codexlb-predict": "", "aria-label": title, "aria-busy": running || undefined,
+        className: "flex size-7 shrink-0 items-center justify-center rounded-full text-token-text-secondary cursor-interaction enabled:hover:bg-primary-ghost-hover enabled:active:bg-primary-ghost-active focus-visible:bg-primary-ghost-hover disabled:opacity-40 disabled:pointer-events-none",
+        disabled: running || Boolean(state.reason),
+        onMouseDown: e => e.preventDefault(),
+        onClick: () => { editor.focus(); void run(); },
+        children: desktop.jsx(Icon, { className: running ? "animate-spin" : undefined }),
+      });
+      // Keep the native hover trigger active even when the button is disabled.
+      root.render(desktop.jsx(desktop.Tooltip, {
+        side: "bottom", content: title, children: desktop.jsx("span", { className: "flex", children: button }),
+      }));
     }
     function show(text) {
       clearTimeout(timer);
@@ -194,48 +245,48 @@ function configurePredictions({ owner, models }, discover, request, load = url =
       if (text) timer = setTimeout(() => { feedback.textContent = ""; }, 3000);
     }
     async function run() {
-      if (running || disposed) return;
-      running = true;
+      const id = requestId();
+      if (disposed || pending.has(id)) return;
+      pending.add(id);
       show("");
-      button.disabled = true;
-      button.setAttribute("aria-busy", "true");
-      button.firstChild.classList.add("animate-spin");
       schedule();
       try {
         const outcome = await request(read);
+        if (outcome === "empty") announce(id, "No suggestion");
         if (disposed) return;
-        if (outcome === "empty") show("No suggestion");
-        if (outcome === "unavailable") show(read(false)?.reason ?? "Prediction unavailable");
-        if (outcome === "suggested" && document.activeElement === button) editor.focus();
+        if (outcome === "unavailable") show(read("draw")?.reason ?? "Prediction unavailable");
+        if (outcome === "suggested" && control.contains(document.activeElement)) editor.focus();
       } catch (error) {
-        if (!disposed) {
-          show("Prediction failed");
-          console.error("[codex-lb] Prediction failed", error);
-        }
+        if (announce(id, "Prediction failed")) console.error("[codex-lb] Prediction failed", error);
       } finally {
-        running = false;
-        button.removeAttribute("aria-busy");
-        button.firstChild.classList.remove("animate-spin");
+        pending.delete(id);
         schedule();
       }
     }
-    button.onmousedown = e => e.preventDefault();
-    button.onclick = () => { editor.focus(); void run(); };
     editor.dom.addEventListener("compositionstart", schedule);
     editor.dom.addEventListener("compositionend", schedule);
     return {
-      scope, editor, draw,
+      scope, editor, draw, show, requestId, conversationId: initial.props.conversationId,
       dispose() {
         disposed = true;
+        unsubscribeCache();
         unsubscribeEditor();
         unsubscribe();
         clearTimeout(timer);
         register(false);
         editor.dom.removeEventListener("compositionstart", schedule);
         editor.dom.removeEventListener("compositionend", schedule);
+        root.unmount();
         slot.remove();
       },
     };
+  }
+
+  // The chat may be open in a different composer than the one that asked.
+  function announce(id, text) {
+    const showing = [...entries.values()].filter(entry => entry.requestId() === id);
+    for (const entry of showing) entry.show(text);
+    return showing.length > 0;
   }
 
   function reconcile() {
@@ -247,7 +298,8 @@ function configurePredictions({ owner, models }, discover, request, load = url =
     for (const footer of new Set([...entries.keys(), ...visible])) {
       const found = visible.has(footer) && locate(footer);
       let current = entries.get(footer);
-      if (current && (found?.scope !== current.scope || found?.editor !== current.editor)) {
+      if (current && (found?.scope !== current.scope || found?.editor !== current.editor ||
+        found.props.conversationId !== current.conversationId)) {
         current.dispose();
         entries.delete(footer);
         current = null;

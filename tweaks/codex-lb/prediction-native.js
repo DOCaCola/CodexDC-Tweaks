@@ -29,6 +29,12 @@ function predictionBindings(factories) {
   const [, enabled] = match(composer, new RegExp("\\(\\s*" + group.replaceAll("$", "\\$") + "\\.([$\\w]+)\\);return "));
   const [, dismissed] = match(signals, /\.turnId;return null==[$\w]+\|\|[$\w]+===[$\w]+\(([$\w]+)\)\?null:\{hostId:/);
   const [, dismissalKey] = match(signals, new RegExp("([\\w$]+):" + dismissed.replaceAll("$", "\\$") + "(?=[,}])"));
+  // Follow the same latest turn and thread activity as Desktop's target.
+  // The target alone stays null across a dismissal and the next active turn.
+  const [, turns, keys, detail] = match(signals,
+    /[$\w]+\(([$\w]+)\.([$\w]+),[$\w]+\)\?\.at\(-1\)\?\?null,[$\w]+=[$\w]+\(\1\.([$\w]+),[$\w]+\);if\(null==[$\w]+\|\|"inProgress"===/);
+  const [, threads, status] = match(signals,
+    /"failed"===[$\w]+\.status\|\|[$\w]+\(([$\w]+)\.([$\w]+),[$\w]+\)\?\.type==="active"/);
   const thread = factory('kind:"codex",threadId:', 'turnId:', 'parentEffort:', '"durable"');
   const [, details, model, provider, mode] = match(thread,
     /\.value\.conversationId,[$\w]+=[$\w]+\(([$\w]+)\.([$\w]+),[$\w]+\),[$\w]+=[$\w]+\(\1\.([$\w]+),[$\w]+\);return null==[$\w]+\|\|"openai"!==[$\w]+&&"local"!==[$\w]+\|\|[$\w]+\(\1\.([$\w]+),[$\w]+\)\?\.mode==="plan"/);
@@ -52,6 +58,9 @@ function predictionBindings(factories) {
     enabled: imported(composer, group, enabled),
     target: imported(composer, group, target),
     dismissed: [signals.id, dismissalKey],
+    turnKeys: imported(signals, turns, keys),
+    turnDetails: imported(signals, turns, detail),
+    threadStatus: imported(signals, threads, status),
     account: imported(composer, auth, "chatGptAuthenticatedAccountId$"),
     user: imported(composer, auth, user),
     model: imported(thread, details, model),
