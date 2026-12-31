@@ -1,5 +1,7 @@
 "use strict";
 
+const { installProjectVisibility } = require("./project-visibility.js");
+
 // Serialized by the host into the app page's main world. Keep self-contained.
 // The renderer half runs in the preload's isolated world, which sees neither
 // live React fibers nor the app's modules. This bridge answers its requests:
@@ -12,7 +14,7 @@
 //   and reuses their accent dropdown and HexColorPicker components. Modules
 //   are found by semantic source and export shape, never by build hashes.
 async function installPageBridge(enabled, loadModule = url => import(url)) {
-  const key = "__codexdcProjectColors__";
+  const key = "__codexdcProjectManager__";
   globalThis[key]?.stop();
   delete globalThis[key];
   if (!enabled) return;
@@ -46,30 +48,40 @@ async function installPageBridge(enabled, loadModule = url => import(url)) {
       const props = fiber.memoizedProps;
       if (props?.projectId !== id) continue;
       const container = header.closest("[data-sidebar-project-container-id^='project:']");
-      const actions = props.actions?.props?.actionsRef?.current ?? linkedMenuActions(
-        props.actions?.props?.menu, container?.getAttribute("data-sidebar-project-container-id").slice("project:".length),
-      );
+      const localId = container?.getAttribute("data-sidebar-project-container-id").slice("project:".length);
+      const actions = props.actions?.props?.actionsRef?.current ?? linkedMenuActions(props.actions?.props?.menu, localId);
       if (typeof actions?.getContextMenuItems !== "function") continue;
       const previous = projectActions.get(header);
       if (previous?.wrapped === actions.getContextMenuItems) return;
       previous?.restore();
       const original = actions.getContextMenuItems;
+      function item(name, label, eventName) {
+        return {
+          id: "codexdc-project-" + name,
+          message: { id: "codexdc.projectManager." + name, defaultMessage: label },
+          selectAfterClose: true,
+          onSelect() {
+            if (active && header.isConnected && header.getAttribute("data-app-action-sidebar-project-id") === id) {
+              header.dispatchEvent(new Event(eventName, { bubbles: true }));
+            }
+          },
+        };
+      }
       // Codex's context menu reads this imperative handle when it opens.
       // Register a descriptor before it builds the operating system menu.
       function getContextMenuItems(...args) {
         const items = Reflect.apply(original, this, args);
         const edit = items.findIndex(item => item.id === "edit-project");
         const position = edit >= 0 && edit + 1 < items.length ? edit + 1 : Math.max(0, edit);
-        return [...items.slice(0, position), {
-          id: "codexdc-project-color",
-          message: { id: "codexdc.projectColors.menu", defaultMessage: "Project color…" },
-          selectAfterClose: true,
-          onSelect() {
-            if (active && header.isConnected && header.getAttribute("data-app-action-sidebar-project-id") === id) {
-              header.dispatchEvent(new Event("codexdc:open-project-color", { bubbles: true }));
-            }
-          },
-        }, ...items.slice(position)];
+        const hidden = JSON.parse(document.documentElement.getAttribute("data-codexdc-hidden-projects") ?? '{"projects":{}}').projects;
+        return [
+          ...items.slice(0, position),
+          item("color", "Project color…", "codexdc:open-project-color"),
+          // Absent after an unsupported Codex update stopped hiding projects.
+          ...(hidden ? [item("visibility", (localId ?? id) in hidden ? "Unhide project" : "Hide project",
+            "codexdc:toggle-project-visibility")] : []),
+          ...items.slice(position),
+        ];
       }
       actions.getContextMenuItems = getContextMenuItems;
       projectActions.set(header, {
@@ -251,7 +263,7 @@ async function installPageBridge(enabled, loadModule = url => import(url)) {
         },
       }));
     } catch (error) {
-      console.error("[project-colors] Settings color picker failed", error);
+      console.error("[project-manager] Settings color picker failed", error);
       node.setAttribute("data-codexdc-picker-state", "error");
     }
   };
@@ -276,22 +288,26 @@ async function installPageBridge(enabled, loadModule = url => import(url)) {
     },
   };
   // The renderer may have resolved rows before this bridge was installed.
-  document.dispatchEvent(new Event("codexdc:project-colors-bridge"));
+  document.dispatchEvent(new Event("codexdc:project-manager-bridge"));
 }
 
 function startPageBridge(api) {
   const { app, webContents } = require("electron");
   const pages = new Map();
-  const queues = globalThis[Symbol.for("codexdc.project-colors.page-bridge-queues")] ??= new Map();
+  const queues = globalThis[Symbol.for("codexdc.project-manager.page-bridge-queues")] ??= new Map();
   let active = true;
   function configure(contents, enabled) {
     const previous = queues.get(contents) ?? Promise.resolve();
-    const next = previous.catch(() => {}).then(() => {
-      if (contents.isDestroyed() || (enabled && !active)
-        || !/^app:\/\/-\/(?:index|detached-window)\.html(?:[?#]|$)/.test(contents.getURL())) return;
-      return contents.executeJavaScript("(" + installPageBridge + ")(" + enabled + ")");
-    })
-      .catch(error => api.log.error("Project Colors page bridge failed", error));
+    async function run(name, install, pages) {
+      if (contents.isDestroyed() || (enabled && !active) || !pages.test(contents.getURL())) return;
+      try { await contents.executeJavaScript("(" + install + ")(" + enabled + ")"); }
+      catch (error) { if (!contents.isDestroyed()) api.log.error(name + " failed", error); }
+    }
+    const next = previous.then(async () => {
+      await run("Project Manager page bridge", installPageBridge, /^app:\/\/-\/(?:index|detached-window)\.html(?:[?#]|$)/);
+      // Popped-out side panel tabs have no sidebar.
+      await run("Hiding projects", installProjectVisibility, /^app:\/\/-\/index\.html(?:[?#]|$)/);
+    });
     queues.set(contents, next);
     return next;
   }

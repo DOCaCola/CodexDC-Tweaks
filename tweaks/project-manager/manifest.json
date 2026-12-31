@@ -1,0 +1,15 @@
+{
+  "id": "local.project-manager",
+  "name": "Project Manager",
+  "version": "1.0.0",
+  "description": "Color projects and their conversations, hide projects you do not need, and optionally hide the ones you have not used for a while. A sidebar button shows hidden projects again. Replaces Project Colors and takes over its settings.",
+  "iconUrl": "./icon.png",
+  "scope": "both",
+  "main": "index.js",
+  "githubRepo": "DOCaCola/CodexDC-Tweaks",
+  "author": "DOCaCola",
+  "minRuntime": ">=1.0.10",
+  "replaces": [
+    "local.project-colors"
+  ]
+}

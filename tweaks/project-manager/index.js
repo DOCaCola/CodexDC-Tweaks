@@ -11,6 +11,17 @@ const TITLE = "data-codexdc-project-color-header";
 const THREAD = "[data-app-action-sidebar-thread-row][data-app-action-sidebar-thread-id]";
 const CONVERSATION = "data-codexdc-project-conversation-color";
 const PROJECT_THREAD = "data-codexdc-project-thread";
+// Shared with the page's project-visibility.js, which decides what is hidden.
+const VISIBILITY = "data-codexdc-project-visibility";
+const HIDDEN_PROJECTS = "data-codexdc-hidden-projects";
+const HIDDEN_ROW = "data-codexdc-project-hidden";
+const VISIBILITY_BUTTON = "data-codexdc-project-visibility-button";
+const OPENED_PROJECT = "data-codexdc-opened-project";
+const SEARCH_BUTTON = ":is(nav, [role='navigation'], [data-sidebar-navigation-root]) .gap-toolbar-action > .contents > button[aria-haspopup='dialog'][data-pill]";
+const SVG = "http://www.w3.org/2000/svg";
+const COLOR_ICON = '<path d="M8 1.5a6.5 6.5 0 1 0 0 13h1a1.5 1.5 0 0 0 1.1-2.5c-.4-.5 0-1.3.7-1.3h.7a3 3 0 0 0 3-3A6.3 6.3 0 0 0 8 1.5Z" fill="none" stroke="currentColor"/><g fill="currentColor"><circle cx="4.5" cy="6" r="1"/><circle cx="7" cy="4" r="1"/><circle cx="10" cy="4.5" r="1"/><circle cx="12" cy="7" r="1"/></g>';
+const EYE_ICON = '<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 8S3.8 3.5 8 3.5 14.500 8 14.500 8 12.200 12.500 8 12.500 1.500 8 1.500 8Z"/><circle cx="8" cy="8" r="2"/></g>';
+const EYE_OFF_ICON = '<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M6.300 3.750A6.200 6.200 0 0 1 8 3.500C12.200 3.500 14.500 8 14.500 8a11 11 0 0 1-1.700 2.300M4.300 4.700A10.500 10.500 0 0 0 1.500 8S3.800 12.500 8 12.500a6.500 6.500 0 0 0 3.500-1.050M6.600 6.600a2 2 0 0 0 2.800 2.800M2.500 2.500l11 11"/></g>';
 const PALETTE = [
   ["blue", "Blue", "var(--color-chart-blue)"],
   ["green", "Green", "var(--color-chart-green)"],
@@ -21,8 +32,6 @@ const PALETTE = [
   ["gray", "Gray", "var(--color-text-secondary)"],
 ];
 const OPTIONS = [["none", "None", null], ["auto", "Auto", null], ...PALETTE];
-const COLORS_KEY = "projectColors";
-const TINT_KEY = "tintBackgrounds";
 const isCustom = color => /^#[0-9a-f]{6}$/i.test(color);
 
 function conversationProject(node, projectsById) {
@@ -78,6 +87,7 @@ ${PALETTE.map(([id, , value]) => `[${COLOR}="${id}"] { --codexdc-project-accent:
 [${CONVERSATION}] [data-thread-title] {
   color: color-mix(in srgb, var(--codexdc-project-accent) 80%, var(--color-text));
 }
+[${HIDDEN_ROW}] { opacity: 0.6; }
 .codexdc-project-color-dialog {
   width: 100vw; height: 100dvh; max-width: none; max-height: none;
   margin: 0; border: 0; padding: 0; background: transparent;
@@ -118,6 +128,11 @@ ${PALETTE.map(([id, , value]) => `[${COLOR}="${id}"] { --codexdc-project-accent:
 }
 .codexdc-project-color-settings label { display: flex; align-items: center; gap: 12px; margin: 12px 0; }
 .codexdc-project-color-settings select { margin-inline-start: auto; }
+.codexdc-project-hidden-settings { margin: 16px 0; padding-block: 4px; border-block: 1px solid var(--color-border); }
+.codexdc-project-hidden-settings .codexdc-project-hidden-days { width: 72px; padding: 6px 12px; border: 1px solid var(--color-border); border-radius: 999px; background: transparent; color: var(--color-text); }
+.codexdc-project-hidden-settings p { margin: 12px 0; font-size: 13px; color: var(--color-text-secondary); }
+.codexdc-project-hidden-reason { margin-inline-start: 8px; font-size: 12px; color: var(--color-text-secondary); }
+.codexdc-project-unhide { flex-shrink: 0; padding: 6px 12px; border: 1px solid var(--color-border); border-radius: 999px; background: transparent; color: var(--color-text); font: inherit; cursor: pointer; }
 .codexdc-project-custom-editor { display: flex; flex-direction: column; gap: 12px; align-items: center; }
 .codexdc-project-custom-picker.react-colorful { width: 200px; height: 160px; }
 .codexdc-project-custom-hex { width: 100px; padding: 6px 12px; border: 1px solid var(--color-border); border-radius: 999px; background: transparent; color: var(--color-text); }
@@ -127,7 +142,8 @@ ${PALETTE.map(([id, , value]) => `[${COLOR}="${id}"] { --codexdc-project-accent:
 
 // All recoloring uses semantic sidebar attributes and CSS. In particular, native
 // collapse animations (style/class/aria-expanded changes) never schedule work.
-function createProjectColors(api, doc, initial, save) {
+// Hiding happens in the page, which filters the data the sidebar is built from.
+function createProjectManager(api, doc, initial, save) {
   const win = doc.defaultView;
   const rows = new Map();
   const conversations = new Map();
@@ -136,6 +152,11 @@ function createProjectColors(api, doc, initial, save) {
   const dirty = new Set();
   const menuItems = new Map();
   const settingsRoots = new Set();
+  const visibilityButtons = new Map();
+  let settings = initial;
+  let hidden = readHidden();
+  // Each window shows hidden projects on its own, and only until it closes.
+  let showHidden = false;
   let colors = initial.projectColors;
   let tint = initial.tintBackgrounds;
   let frame = null;
@@ -143,7 +164,7 @@ function createProjectColors(api, doc, initial, save) {
   let stopped = false;
   let nextControlId = 0;
   const style = doc.createElement("style");
-  style.id = "codexdc-project-colors-style";
+  style.id = "codexdc-project-manager-style";
   style.textContent = styleText();
   doc.head.append(style);
 
@@ -154,12 +175,17 @@ function createProjectColors(api, doc, initial, save) {
   function clear(row) {
     clearElement(row.group);
     row.header.removeAttribute(TITLE);
+    row.group.removeAttribute(HIDDEN_ROW);
   }
   function clearElement(node) {
     node.removeAttribute(COLOR);
     node.removeAttribute(TINT);
     node.removeAttribute(CONVERSATION);
     node.style.removeProperty("--codexdc-project-accent");
+  }
+  function clearConversation(node) {
+    clearElement(node);
+    node.removeAttribute(HIDDEN_ROW);
   }
   function paintElement(node, key) {
     return paintSelection(node, colors[key] ?? "none", key);
@@ -179,9 +205,13 @@ function createProjectColors(api, doc, initial, save) {
   }
   function paint(row) {
     row.header.toggleAttribute(TITLE, paintElement(row.group, row.key));
+    row.group.toggleAttribute(HIDDEN_ROW, row.id in hidden);
   }
   function paintConversation(node, key) {
     if (paintElement(node, key)) node.setAttribute(CONVERSATION, "");
+    // Pinned chats stay visible when their project is hidden.
+    node.toggleAttribute(HIDDEN_ROW, key !== null && JSON.parse(key)[1] in hidden
+      && node.getAttribute("data-app-action-sidebar-thread-pinned") !== "true");
   }
   function repaint() {
     for (const row of rows.values()) paint(row);
@@ -215,8 +245,83 @@ function createProjectColors(api, doc, initial, save) {
     const id = container?.startsWith("project:") ? container.slice("project:".length)
       : header.getAttribute("data-app-action-sidebar-project-id");
     const key = JSON.stringify([group.getAttribute("data-sidebar-project-kind"), id]);
-    return { header, group, key, label: header.getAttribute("data-app-action-sidebar-project-label") || header.textContent.trim() };
+    return { header, group, id, key, label: header.getAttribute("data-app-action-sidebar-project-label") || header.textContent.trim() };
   }
+
+  // Project ID to { label, auto } for the hidden projects in this sidebar.
+  function readHidden() {
+    const state = JSON.parse(doc.documentElement.getAttribute(HIDDEN_PROJECTS) ?? '{"projects":{}}');
+    if (state.error) api.log.error("Hiding projects is not supported by this Codex version", state.error);
+    return state.projects ?? {};
+  }
+  function sendVisibility() {
+    doc.documentElement.setAttribute(VISIBILITY, JSON.stringify({
+      hidden: Object.keys(settings.hiddenProjects), shown: settings.shownProjects,
+      days: settings.autoHide ? settings.autoHideDays : null, show: showHidden,
+    }));
+    doc.dispatchEvent(new win.Event("codexdc:project-visibility"));
+  }
+  function onHiddenProjects() {
+    hidden = readHidden();
+    if (Object.keys(hidden).length === 0 && showHidden) {
+      showHidden = false;
+      sendVisibility();
+    }
+    for (const row of rows.values()) paint(row);
+    for (const [node, key] of conversations) paintConversation(node, key);
+    for (const button of visibilityButtons.values()) updateVisibilityButton(button);
+    for (const root of settingsRoots) renderHiddenList(root.querySelector(".codexdc-project-hidden-list"));
+  }
+  function toggleProject(event) {
+    const row = readProjectRow(event.target);
+    if (row) save(row.id in hidden ? { show: { id: row.id } } : { hide: { id: row.id, label: row.label } });
+  }
+  function onProjectOpened() {
+    const id = doc.documentElement.getAttribute(OPENED_PROJECT);
+    doc.documentElement.removeAttribute(OPENED_PROJECT);
+    save({ show: { id } });
+  }
+  function updateVisibilityButton(button) {
+    const count = Object.keys(hidden).length;
+    const label = showHidden ? "Stop showing hidden projects" : `Show ${count} hidden project${count === 1 ? "" : "s"}`;
+    button.style.display = count === 0 ? "none" : "";
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    button.setAttribute("aria-pressed", String(showHidden));
+    // The same states as the neighboring Activity view button.
+    button.dataset.color = showHidden ? "info" : "secondary";
+    button.dataset.variant = showHidden ? "soft" : "ghost";
+    button.querySelector("svg").innerHTML = showHidden ? EYE_ICON : EYE_OFF_ICON;
+  }
+  function attachVisibilityButton(search) {
+    const toolbar = search.parentElement.parentElement;
+    if (visibilityButtons.get(toolbar)?.isConnected) return;
+    const button = search.cloneNode(false);
+    for (const name of ["aria-haspopup", "aria-expanded", "aria-controls", "data-state", "id"]) button.removeAttribute(name);
+    button.setAttribute(VISIBILITY_BUTTON, "");
+    const inner = search.firstElementChild.cloneNode(false);
+    inner.append(menuIcon(EYE_OFF_ICON, ""));
+    button.append(inner);
+    button.addEventListener("click", () => {
+      showHidden = !showHidden;
+      updateVisibilityButton(button);
+      sendVisibility();
+    });
+    updateVisibilityButton(button);
+    toolbar.prepend(button);
+    visibilityButtons.set(toolbar, button);
+  }
+  function menuIcon(markup, className) {
+    const icon = doc.createElementNS(SVG, "svg");
+    icon.setAttribute("aria-hidden", "true");
+    icon.setAttribute("width", "16");
+    icon.setAttribute("height", "16");
+    icon.setAttribute("viewBox", "0 0 16 16");
+    icon.setAttribute("class", className);
+    icon.innerHTML = markup;
+    return icon;
+  }
+
   function flush() {
     frame = null;
     let projectsChanged = dirty.size > 0;
@@ -238,7 +343,7 @@ function createProjectColors(api, doc, initial, save) {
     dirty.clear();
     for (const [node] of conversations) {
       if (!node.isConnected || !node.matches(THREAD) || !node.closest(SIDEBAR) || node.closest(GROUP)) {
-        clearElement(node);
+        clearConversation(node);
         conversations.delete(node);
       }
     }
@@ -556,13 +661,39 @@ function createProjectColors(api, doc, initial, save) {
   }
   const onProjectColor = event => openProjectColor(event.target);
 
+  function menuButton(template, templateContent, slot, name, text, markup) {
+    const button = doc.createElement("button");
+    button.type = "button";
+    button.className = `${template.className} codexdc-project-${name}-menu`;
+    button.setAttribute("role", "menuitem");
+    button.tabIndex = -1;
+    const content = templateContent.cloneNode(false);
+    const icon = menuIcon(markup, "shrink-0 opacity-75 group-focus:opacity-100 group-hover:opacity-100");
+    const label = doc.createElement("span");
+    label.className = "truncate";
+    label.textContent = text;
+    if (slot) {
+      const leading = slot.cloneNode(false);
+      leading.append(icon);
+      content.append(leading);
+    } else content.append(icon);
+    content.append(label);
+    let wrapper = content;
+    for (let parent = templateContent.parentElement; parent !== template; parent = parent.parentElement) {
+      const outer = parent.cloneNode(false);
+      outer.append(wrapper);
+      wrapper = outer;
+    }
+    button.append(wrapper);
+    return button;
+  }
   function attachMenu(menu) {
     const existing = menuItems.get(menu);
     if (!menu.matches(OPEN_MENU)) {
-      if (existing) { existing.remove(); menuItems.delete(menu); }
+      if (existing) { for (const button of existing) button.remove(); menuItems.delete(menu); }
       return;
     }
-    if (existing?.isConnected) return;
+    if (existing?.[0].isConnected) return;
     // Radix portals live under document.body. The trigger, not the location
     // of the menu, identifies the project in both desktop menu layouts.
     const trigger = doc.getElementById(menu.getAttribute("aria-labelledby"));
@@ -577,48 +708,33 @@ function createProjectColors(api, doc, initial, save) {
     const templateContent = slot?.parentElement ?? template?.querySelector("[data-menu-row-content]");
     if (!templateContent) return;
 
-    const button = doc.createElement("button");
-    button.type = "button";
-    button.className = `${template.className} codexdc-project-color-menu`;
-    button.setAttribute("role", "menuitem");
-    button.tabIndex = -1;
-    const content = templateContent.cloneNode(false);
-    const icon = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
-    icon.setAttribute("aria-hidden", "true");
-    icon.setAttribute("width", "16");
-    icon.setAttribute("height", "16");
-    icon.setAttribute("viewBox", "0 0 16 16");
-    icon.setAttribute("class", "shrink-0 opacity-75 group-focus:opacity-100 group-hover:opacity-100");
-    icon.innerHTML = '<path d="M8 1.5a6.5 6.5 0 1 0 0 13h1a1.5 1.5 0 0 0 1.1-2.5c-.4-.5 0-1.3.7-1.3h.7a3 3 0 0 0 3-3A6.3 6.3 0 0 0 8 1.5Z" fill="none" stroke="currentColor"/><g fill="currentColor"><circle cx="4.5" cy="6" r="1"/><circle cx="7" cy="4" r="1"/><circle cx="10" cy="4.5" r="1"/><circle cx="12" cy="7" r="1"/></g>';
-    const label = doc.createElement("span");
-    label.className = "truncate";
-    label.textContent = "Project color…";
-    if (slot) {
-      const leading = slot.cloneNode(false);
-      leading.append(icon);
-      content.append(leading);
-    } else content.append(icon);
-    content.append(label);
-    let wrapper = content;
-    for (let parent = templateContent.parentElement; parent !== template; parent = parent.parentElement) {
-      const outer = parent.cloneNode(false);
-      outer.append(wrapper);
-      wrapper = outer;
+    function add(name, text, markup, eventName) {
+      const button = menuButton(template, templateContent, slot, name, text, markup);
+      const run = () => {
+        if (!stopped && header.isConnected) header.dispatchEvent(new win.Event(eventName, { bubbles: true }));
+      };
+      button.addEventListener("click", () => {
+        if (!surface) {
+          menu.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+          win.requestAnimationFrame(run);
+          return;
+        }
+        surface.addEventListener("toggle", event => {
+          if (event.newState === "closed") run();
+        }, { once: true });
+      });
+      return button;
     }
-    button.append(wrapper);
-    button.addEventListener("click", () => {
-      if (!surface) {
-        menu.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-        win.requestAnimationFrame(() => { if (!stopped && header.isConnected) openProjectColor(header); });
-        return;
-      }
-      surface.addEventListener("toggle", event => {
-        if (event.newState === "closed") openProjectColor(header);
-      }, { once: true });
-    });
-    if (edit && items.at(-1) !== edit) edit.after(button);
-    else template.before(button);
-    menuItems.set(menu, button);
+    const buttons = [add("color", "Project color…", COLOR_ICON, "codexdc:open-project-color")];
+    // Absent after an unsupported Codex update stopped hiding projects.
+    if (!JSON.parse(doc.documentElement.getAttribute(HIDDEN_PROJECTS) ?? "{}").error) {
+      const shown = !(readProjectRow(header)?.id in hidden);
+      buttons.push(add("visibility", shown ? "Hide project" : "Unhide project", shown ? EYE_OFF_ICON : EYE_ICON,
+        "codexdc:toggle-project-visibility"));
+    }
+    if (edit && items.at(-1) !== edit) edit.after(...buttons);
+    else template.before(...buttons);
+    menuItems.set(menu, buttons);
   }
   const bodyObserver = new win.MutationObserver(records => {
     for (const [root, observer] of sidebars) {
@@ -638,15 +754,20 @@ function createProjectColors(api, doc, initial, save) {
       for (const node of record.addedNodes) {
         for (const root of matching(node, SIDEBAR)) attachSidebar(root);
         for (const popup of matching(node, OPEN_MENU)) attachMenu(popup);
+        for (const search of matching(node, SEARCH_BUTTON)) attachVisibilityButton(search);
       }
     }
-    for (const [menu, button] of menuItems) {
+    for (const [menu, [button]] of menuItems) {
       if (!button.isConnected) menuItems.delete(menu);
+    }
+    for (const [toolbar] of visibilityButtons) {
+      if (!toolbar.isConnected) visibilityButtons.delete(toolbar);
     }
   });
   bodyObserver.observe(doc.body, { subtree: true, childList: true, attributeFilter: ["data-state"] });
   for (const root of doc.querySelectorAll(SIDEBAR)) attachSidebar(root);
   for (const menu of doc.querySelectorAll(OPEN_MENU)) attachMenu(menu);
+  for (const search of doc.querySelectorAll(SEARCH_BUTTON)) attachVisibilityButton(search);
   if (frame !== null) {
     // Paint an already-mounted sidebar immediately on a Store hot reload.
     // Background windows may not receive another animation frame until shown.
@@ -654,6 +775,10 @@ function createProjectColors(api, doc, initial, save) {
     flush();
   }
   doc.addEventListener("codexdc:open-project-color", onProjectColor);
+  doc.addEventListener("codexdc:toggle-project-visibility", toggleProject);
+  doc.addEventListener("codexdc:hidden-projects", onHiddenProjects);
+  doc.addEventListener("codexdc:project-opened", onProjectOpened);
+  sendVisibility();
 
   function renderSettings() {
     for (const root of settingsRoots) {
@@ -668,6 +793,7 @@ function createProjectColors(api, doc, initial, save) {
   function renderSettingsRoot(root) {
     root.replaceChildren();
     root.classList.add("codexdc-project-color-settings");
+    root.append(hiddenSettings());
     const tintLabel = doc.createElement("label");
     const checkbox = doc.createElement("input");
     checkbox.type = "checkbox";
@@ -698,18 +824,105 @@ function createProjectColors(api, doc, initial, save) {
       root.append(setting);
     }
   }
-  function update(settings) {
+  function hiddenSettings() {
+    const section = doc.createElement("div");
+    section.className = "codexdc-project-hidden-settings";
+    const autoLabel = doc.createElement("label");
+    const auto = doc.createElement("input");
+    auto.type = "checkbox";
+    auto.checked = settings.autoHide;
+    autoLabel.append(auto, "Hide projects and their chats when they have not been used for a while");
+    const daysLabel = doc.createElement("label");
+    const days = doc.createElement("input");
+    days.type = "number";
+    days.className = "codexdc-project-hidden-days";
+    days.min = "1";
+    days.max = "3650";
+    days.step = "1";
+    days.required = true;
+    days.value = String(settings.autoHideDays);
+    days.disabled = !settings.autoHide;
+    daysLabel.append("Days without use", days);
+    auto.addEventListener("change", () => {
+      days.disabled = !auto.checked;
+      settings = { ...settings, autoHide: auto.checked };
+      save({ autoHide: auto.checked });
+      sendVisibility();
+    });
+    days.addEventListener("change", () => {
+      if (!days.reportValidity()) return;
+      settings = { ...settings, autoHideDays: days.valueAsNumber };
+      save({ autoHideDays: days.valueAsNumber });
+      sendVisibility();
+    });
+    const list = doc.createElement("div");
+    list.className = "codexdc-project-hidden-list";
+    renderHiddenList(list);
+    section.append(autoLabel, daysLabel, list);
+    return section;
+  }
+  function renderHiddenList(list) {
+    list.replaceChildren();
+    if (JSON.parse(doc.documentElement.getAttribute(HIDDEN_PROJECTS) ?? "{}").error) {
+      const unsupported = doc.createElement("p");
+      unsupported.textContent = "This Codex version does not support hiding projects. All projects are shown.";
+      list.append(unsupported);
+      return;
+    }
+    // Projects hidden by hand stay listed when this sidebar does not have them.
+    const projects = {
+      ...Object.fromEntries(Object.entries(settings.hiddenProjects).map(([id, label]) => [id, { label, auto: false }])),
+      ...hidden,
+    };
+    if (Object.keys(projects).length === 0) {
+      const empty = doc.createElement("p");
+      empty.textContent = "No hidden projects. Right-click a project in the sidebar to hide it.";
+      list.append(empty);
+    }
+    for (const [id, { label, auto }] of Object.entries(projects)) {
+      const row = doc.createElement("div");
+      row.className = "codexdc-project-color-setting-row";
+      const name = doc.createElement("span");
+      name.textContent = label;
+      name.title = id;
+      if (auto) {
+        const reason = doc.createElement("span");
+        reason.className = "codexdc-project-hidden-reason";
+        reason.textContent = "Not used recently";
+        name.append(reason);
+      }
+      const button = doc.createElement("button");
+      button.type = "button";
+      button.className = "codexdc-project-unhide";
+      button.textContent = "Unhide";
+      button.setAttribute("aria-label", `Unhide ${label}`);
+      button.addEventListener("click", () => save({ show: { id } }));
+      row.append(name, button);
+      list.append(row);
+    }
+  }
+  function update(next) {
     if (stopped) return;
-    if (tint === settings.tintBackgrounds && JSON.stringify(colors) === JSON.stringify(settings.projectColors)) return;
-    colors = settings.projectColors;
-    tint = settings.tintBackgrounds;
-    repaint();
-    renderSettings();
+    const same = name => JSON.stringify(settings[name]) === JSON.stringify(next[name]);
+    const visibilityChanged = !["autoHide", "autoHideDays", "hiddenProjects", "shownProjects"].every(same);
+    const controlsChanged = !same("autoHide") || !same("autoHideDays");
+    const colorsChanged = tint !== next.tintBackgrounds || JSON.stringify(colors) !== JSON.stringify(next.projectColors);
+    settings = next;
+    if (visibilityChanged) {
+      sendVisibility();
+      onHiddenProjects();
+    }
+    if (colorsChanged) {
+      colors = next.projectColors;
+      tint = next.tintBackgrounds;
+      repaint();
+    }
+    if (colorsChanged || controlsChanged) renderSettings();
   }
   // The main process installs the page bridge on its own schedule.
-  doc.addEventListener("codexdc:project-colors-bridge", repaint);
+  doc.addEventListener("codexdc:project-manager-bridge", repaint);
   const unregister = api.settings.register({
-    id: "project-colors", title: "Project Colors",
+    id: "project-manager", title: "Project Manager",
     render(root) {
       settingsRoots.add(root);
       renderSettingsRoot(root);
@@ -724,13 +937,19 @@ function createProjectColors(api, doc, initial, save) {
       for (const observer of sidebars.values()) observer.disconnect();
       if (frame !== null) win.cancelAnimationFrame(frame);
       doc.removeEventListener("codexdc:open-project-color", onProjectColor);
-      doc.removeEventListener("codexdc:project-colors-bridge", repaint);
+      doc.removeEventListener("codexdc:toggle-project-visibility", toggleProject);
+      doc.removeEventListener("codexdc:project-opened", onProjectOpened);
+      doc.removeEventListener("codexdc:hidden-projects", onHiddenProjects);
+      doc.removeEventListener("codexdc:project-manager-bridge", repaint);
+      doc.documentElement.removeAttribute(VISIBILITY);
+      for (const button of visibilityButtons.values()) button.remove();
+      visibilityButtons.clear();
       unregister.unregister();
       dialog?.remove();
-      for (const button of menuItems.values()) button.remove();
+      for (const buttons of menuItems.values()) for (const button of buttons) button.remove();
       menuItems.clear();
       for (const row of rows.values()) clear(row);
-      for (const node of conversations.keys()) clearElement(node);
+      for (const node of conversations.keys()) clearConversation(node);
       style.remove();
       for (const root of settingsRoots) {
         root.replaceChildren();
@@ -759,13 +978,10 @@ module.exports = {
     }
     const unsubscribe = api.ipc.on("changed", receive);
     try {
-      receive(await api.ipc.invoke("load", {
-        projectColors: api.storage.get(COLORS_KEY, {}),
-        tintBackgrounds: api.storage.get(TINT_KEY),
-      }));
-      view = createProjectColors(api, document, latest, change => {
+      receive(await api.ipc.invoke("load"));
+      view = createProjectManager(api, document, latest, change => {
         api.ipc.invoke("edit", change).catch(error => {
-          api.log.error("Could not save project color preferences", error);
+          api.log.error("Could not save the project settings", error);
           view.update(latest);
         });
       });
@@ -776,5 +992,5 @@ module.exports = {
     }
   },
   stop() { controller?.stop(); controller = null; },
-  __test: { createProjectColors, automaticColor, conversationProject },
+  __test: { createProjectManager, automaticColor, conversationProject },
 };

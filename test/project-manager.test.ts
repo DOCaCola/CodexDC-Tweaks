@@ -4,8 +4,8 @@ import test from "node:test";
 import { JSDOM } from "jsdom";
 
 const require = createRequire(import.meta.url);
-const { createProjectColors, automaticColor } = require("../tweaks/project-colors/index.js").__test;
-const { createPreferences } = require("../tweaks/project-colors/preferences.js");
+const { createProjectManager, automaticColor } = require("../tweaks/project-manager/index.js").__test;
+const { createPreferences } = require("../tweaks/project-manager/preferences.js");
 const colorAttr = "data-codexdc-project-color";
 const titleAttr = "data-codexdc-project-color-header";
 const key = (id: string, kind = "local") => JSON.stringify([kind, id]);
@@ -54,6 +54,7 @@ function setup(stored: Record<string, unknown> = {}, runAnimationFrames = true) 
     if (bridge) row.setAttribute("data-codexdc-project-thread", JSON.stringify(row.testProject ?? null));
   }, true);
   const api = {
+    log: { error() {} },
     storage: {
       get: (name: string, fallback: unknown) => stored[name] ?? fallback,
       set: (name: string, value: unknown) => { stored[name] = value; },
@@ -66,7 +67,7 @@ function setup(stored: Record<string, unknown> = {}, runAnimationFrames = true) 
   const first = project(doc, "/work/one");
   sidebar.append(first.group);
   const preferences = createPreferences(api.storage);
-  const controller = createProjectColors(api, doc, preferences.load({}), (change: unknown) => preferences.edit(change));
+  const controller = createProjectManager(api, doc, preferences.load({}), (change: unknown) => preferences.edit(change));
   const sync = () => controller.update(preferences.load({}));
   const settle = () => new Promise(resolve => dom.window.setTimeout(resolve, 30));
   const settings = () => {
@@ -84,6 +85,10 @@ function setup(stored: Record<string, unknown> = {}, runAnimationFrames = true) 
   const cleanup = () => { controller.stop(); dom.window.close(); };
   const setBridge = (value: boolean) => { bridge = value; };
   return { dom, doc, sidebar, first, controller, stored, sync, settle, settings, selectColor, cleanup, setBridge, scheduled: () => scheduled, unregistered: () => unregistered };
+}
+
+function tintCheckbox(root: Element) {
+  return [...root.querySelectorAll("label")].find(label => label.textContent === "Tint project backgrounds")!.querySelector("input")!;
 }
 
 function activityThread(doc: Document, id: string, projectId: string | null, kind = "local") {
@@ -117,7 +122,7 @@ test("Desktop sidebar highlights follow theme contrast independently of project 
     h.doc.body.append(nav);
     const thread = recentThread(h.doc, "one", null);
     h.sidebar.append(thread);
-    const sheet = h.doc.querySelector<HTMLStyleElement>("#codexdc-project-colors-style")!.sheet!;
+    const sheet = h.doc.querySelector<HTMLStyleElement>("#codexdc-project-manager-style")!.sheet!;
     const rules = Array.from(sheet.cssRules);
     const media = rules.find(rule => rule instanceof h.dom.window.CSSMediaRule && rule.conditionText === "(hover: hover)") as CSSMediaRule;
     const hover = media.cssRules[0] as CSSStyleRule;
@@ -187,7 +192,7 @@ test("Conversations resolve once the main-world page bridge arrives after the re
     assert.equal(pinned.hasAttribute(colorAttr), false);
     assert.equal(pinned.hasAttribute("data-codexdc-project-thread"), false);
     h.setBridge(true);
-    h.doc.dispatchEvent(new h.dom.window.Event("codexdc:project-colors-bridge"));
+    h.doc.dispatchEvent(new h.dom.window.Event("codexdc:project-manager-bridge"));
     assert.equal(pinned.getAttribute(colorAttr), "green");
     assert.equal(pinned.hasAttribute("data-codexdc-project-thread"), false, "Bridge answers are consumed");
   } finally { h.cleanup(); }
@@ -309,7 +314,7 @@ test("Custom in settings creates a picker and preserves Activity tint and Auto p
     await h.settle();
     assert.equal(root.querySelector("[popover]"), popup, "Activity changes must preserve the open color popup");
     assert.equal(thread.getAttribute(colorAttr), "custom");
-    const checkbox = root.querySelector("input[type=checkbox]")! as HTMLInputElement;
+    const checkbox = tintCheckbox(root);
     checkbox.checked = false;
     checkbox.dispatchEvent(new h.dom.window.Event("change"));
     assert.equal(thread.hasAttribute("data-codexdc-project-tint"), false);
@@ -397,7 +402,7 @@ test("explicit Auto, None, background preference and cross-window storage preser
     assert.equal(h.first.group.hasAttribute("data-codexdc-project-tint"), false);
     assert.equal(h.first.header.hasAttribute(titleAttr), false);
     h.selectColor(root, "auto");
-    const checkbox = root.querySelector("input")!;
+    const checkbox = tintCheckbox(root);
     checkbox.checked = false;
     checkbox.dispatchEvent(new h.dom.window.Event("change"));
     assert.equal(h.first.group.hasAttribute("data-codexdc-project-tint"), false);
@@ -449,7 +454,7 @@ test("sidebar replacement, changing identity and stop clean up all owned DOM", a
     assert.equal(h.unregistered(), true);
     assert.equal(next.group.hasAttribute(colorAttr), false);
     assert.equal(next.header.hasAttribute(titleAttr), false);
-    assert.equal(h.doc.querySelector("#codexdc-project-colors-style"), null);
+    assert.equal(h.doc.querySelector("#codexdc-project-manager-style"), null);
     const later = project(h.doc, "/later");
     root.append(later.group);
     await h.settle();
@@ -457,7 +462,148 @@ test("sidebar replacement, changing identity and stop clean up all owned DOM", a
   } finally { h.dom.window.close(); }
 });
 
-test("the project menu portal places color after Edit and opens the picker for its trigger", async () => {
+// Stands in for the page's project-visibility.js.
+function reportHidden(h: ReturnType<typeof setup>, projects: object) {
+  h.doc.documentElement.setAttribute("data-codexdc-hidden-projects", JSON.stringify({ projects }));
+  h.doc.dispatchEvent(new h.dom.window.Event("codexdc:hidden-projects"));
+}
+const requested = (h: ReturnType<typeof setup>) =>
+  JSON.parse(h.doc.documentElement.getAttribute("data-codexdc-project-visibility")!);
+
+test("a sidebar button left of Activity view and Search shows hidden projects while there are any", async () => {
+  const h = setup({ hiddenProjects: { "/work/two": "Two" } });
+  try {
+    const nav = h.doc.createElement("nav");
+    nav.innerHTML = '<div class="ms-auto gap-toolbar-action"><div class="flex"><button aria-label="Activity view" aria-pressed="false"></button></div>'
+      + '<div class="contents"><button class="Button-native" aria-label="Search" aria-haspopup="dialog" data-state="closed" data-pill="" data-color="secondary" data-variant="ghost"><span class="ButtonInner-native"><svg></svg></span></button></div></div>';
+    h.doc.body.append(nav);
+    await h.settle();
+    const toolbar = nav.firstElementChild!;
+    assert.equal(toolbar.children.length, 3);
+    const button = toolbar.firstElementChild as HTMLButtonElement;
+    assert.equal(button.className, "Button-native");
+    assert.equal(button.firstElementChild!.className, "ButtonInner-native");
+    assert.equal(button.hasAttribute("aria-haspopup"), false);
+    assert.equal(button.style.display, "none", "Nothing to show yet");
+    assert.deepEqual(requested(h), { hidden: ["/work/two"], shown: {}, days: null, show: false });
+
+    reportHidden(h, { "/work/two": { label: "Two", auto: false }, "/work/one": { label: "One", auto: true } });
+    assert.equal(button.style.display, "");
+    assert.equal(button.getAttribute("aria-label"), "Show 2 hidden projects");
+    assert.equal(h.first.group.hasAttribute("data-codexdc-project-hidden"), true);
+    button.click();
+    assert.equal(requested(h).show, true);
+    assert.equal(button.getAttribute("aria-pressed"), "true");
+    assert.equal(button.dataset.variant, "soft");
+    button.click();
+    assert.equal(requested(h).show, false);
+
+    button.click();
+    reportHidden(h, {});
+    assert.equal(requested(h).show, false, "Later hidden projects start out hidden");
+    assert.equal(button.style.display, "none");
+    assert.equal(h.first.group.hasAttribute("data-codexdc-project-hidden"), false);
+    h.controller.stop();
+    assert.equal(toolbar.children.length, 2);
+    assert.equal(h.doc.documentElement.hasAttribute("data-codexdc-project-visibility"), false);
+  } finally { h.dom.window.close(); }
+});
+
+test("shown chats of hidden projects are dimmed in Activity view, except pinned ones", async () => {
+  const h = setup();
+  try {
+    const dimmed = (node: Element) => node.hasAttribute("data-codexdc-project-hidden");
+    const chat = activityThread(h.doc, "local:one", "/work/hidden");
+    const pinned = activityThread(h.doc, "local:two", "/work/hidden");
+    pinned.setAttribute("data-app-action-sidebar-thread-pinned", "true");
+    const other = activityThread(h.doc, "local:three", "/work/one");
+    h.sidebar.append(chat, pinned, other);
+    await h.settle();
+    assert.equal(dimmed(chat), false);
+    reportHidden(h, { "/work/hidden": { label: "Hidden", auto: false } });
+    assert.deepEqual([chat, pinned, other].map(dimmed), [true, false, false]);
+    reportHidden(h, {});
+    assert.equal(dimmed(chat), false);
+    reportHidden(h, { "/work/hidden": { label: "Hidden", auto: false } });
+    h.controller.stop();
+    assert.equal(dimmed(chat), false);
+  } finally { h.dom.window.close(); }
+});
+
+test("the project menu hides and unhides its project", async () => {
+  const h = setup();
+  try {
+    await h.settle();
+    const toggle = () => h.first.header.dispatchEvent(new h.dom.window.Event("codexdc:toggle-project-visibility", { bubbles: true }));
+    toggle();
+    assert.deepEqual(h.stored.hiddenProjects, { "/work/one": "Same name" });
+    h.sync();
+    assert.deepEqual(requested(h).hidden, ["/work/one"]);
+    reportHidden(h, { "/work/one": { label: "Same name", auto: false } });
+    toggle();
+    h.sync();
+    assert.deepEqual(h.stored.hiddenProjects, {});
+    assert.deepEqual(requested(h).hidden, []);
+    assert.ok(requested(h).shown["/work/one"] > 0);
+  } finally { h.cleanup(); }
+});
+
+test("a project opened from search or a link is unhidden", async () => {
+  const h = setup({ hiddenProjects: { "/work/one": "One" } });
+  try {
+    const root = h.doc.documentElement;
+    root.setAttribute("data-codexdc-opened-project", "/work/one");
+    h.doc.dispatchEvent(new h.dom.window.Event("codexdc:project-opened"));
+    assert.equal(root.hasAttribute("data-codexdc-opened-project"), false);
+    assert.deepEqual(h.stored.hiddenProjects, {});
+    h.sync();
+    assert.deepEqual(requested(h).hidden, []);
+    assert.ok(requested(h).shown["/work/one"] > 0);
+  } finally { h.cleanup(); }
+});
+
+test("settings control automatic hiding and list hidden projects", async () => {
+  const h = setup({ hiddenProjects: { gone: "Elsewhere" } });
+  try {
+    const root = h.settings();
+    const section = root.querySelector(".codexdc-project-hidden-settings")!;
+    const [auto, days] = section.querySelectorAll("input");
+    const change = (input: HTMLInputElement) => input.dispatchEvent(new h.dom.window.Event("change"));
+    assert.equal(auto.checked, false);
+    assert.equal(days.value, "14");
+    assert.equal(days.disabled, true);
+    auto.checked = true;
+    change(auto);
+    assert.equal(h.stored.autoHide, true);
+    assert.equal(days.disabled, false);
+    assert.equal(requested(h).days, 14);
+    days.value = "0";
+    change(days);
+    assert.equal(requested(h).days, 14);
+    days.value = "30";
+    change(days);
+    assert.equal(h.stored.autoHideDays, 30);
+    assert.equal(requested(h).days, 30);
+    h.sync();
+    assert.equal(section.isConnected, true, "Saving must not replace the control being edited");
+
+    const rows = () => [...section.querySelectorAll(".codexdc-project-color-setting-row > span")].map(node => node.textContent);
+    assert.deepEqual(rows(), ["Elsewhere"]);
+    reportHidden(h, { "/work/one": { label: "One", auto: true } });
+    assert.deepEqual(rows(), ["Elsewhere", "OneNot used recently"]);
+    section.querySelector<HTMLButtonElement>('[aria-label="Unhide Elsewhere"]')!.click();
+    h.sync();
+    assert.deepEqual(h.stored.hiddenProjects, {});
+    assert.deepEqual(rows(), ["OneNot used recently"]);
+
+    h.doc.documentElement.setAttribute("data-codexdc-hidden-projects", JSON.stringify({ error: "Unsupported" }));
+    h.doc.dispatchEvent(new h.dom.window.Event("codexdc:hidden-projects"));
+    assert.match(section.textContent!, /does not support hiding projects/);
+    assert.deepEqual(rows(), []);
+  } finally { h.cleanup(); }
+});
+
+test("the project menu portal places color and hiding after Edit and opens the picker for its trigger", async () => {
   const h = setup();
   try {
     h.dom.window.HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
@@ -473,7 +619,8 @@ test("the project menu portal places color after Edit and opens the picker for i
     await h.settle();
     const button = menu.querySelector<HTMLButtonElement>(".codexdc-project-color-menu")!;
     assert.equal(button.previousElementSibling?.textContent, "Bearbeiten");
-    assert.equal(button.nextElementSibling?.tagName, "HR");
+    assert.equal(button.nextElementSibling?.textContent, "Hide project");
+    assert.equal(button.nextElementSibling?.nextElementSibling?.tagName, "HR");
     assert.ok(button.querySelector(".row .w-full [data-leading-icon-slot] svg"));
     menu.addEventListener("keydown", event => { if (event.key === "Escape") menu.remove(); });
     button.click();
@@ -512,7 +659,7 @@ test("the inline project menu opens in place without inheriting the folder color
     assert.equal(item.getAttribute("role"), "menuitem");
     assert.equal(item.classList.contains("native-menu-row"), true);
     assert.equal(item.querySelector("[data-menu-row-content]")!.className, "native-menu-content");
-    const style = h.doc.querySelector<HTMLStyleElement>("#codexdc-project-colors-style")!;
+    const style = h.doc.querySelector<HTMLStyleElement>("#codexdc-project-manager-style")!;
     const rule = Array.from(style.sheet!.cssRules).find(rule => "selectorText" in rule && String(rule.selectorText).includes("codexdc-project-preview-title")) as CSSStyleRule;
     const label = h.first.header.querySelector("span[id]")!;
     // Codex renders the name directly, inside a RowTitle wrapper, or in a marquee.

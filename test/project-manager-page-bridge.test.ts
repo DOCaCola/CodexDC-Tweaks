@@ -4,7 +4,7 @@ import test from "node:test";
 import { JSDOM } from "jsdom";
 
 const require = createRequire(import.meta.url);
-const { installPageBridge } = require("../tweaks/project-colors/page-bridge.js");
+const { installPageBridge } = require("../tweaks/project-manager/page-bridge.js");
 
 // A page-shaped Rspack runtime: React and react-dom/client are loaded, while
 // Appearance settings and the color picker arrive through a lazy import.
@@ -50,7 +50,7 @@ function page(body: string) {
   return { dom, install, settle };
 }
 
-test("project context menus get a native color action while the bridge is active", async () => {
+test("project context menus get native color and hide actions while the bridge is active", async () => {
   const { dom, install } = page('<div data-app-action-sidebar-project-row data-app-action-sidebar-project-id="project"><span>Folder</span></div>');
   const { document, MouseEvent, KeyboardEvent } = dom.window;
   const header = document.querySelector("[data-app-action-sidebar-project-row]")!;
@@ -71,18 +71,33 @@ test("project context menus get a native color action while the bridge is active
     assert.equal(fromContextMenu(), true);
     assert.equal(fromContextMenu(), true);
     const items: any[] = actionsRef.current.getContextMenuItems();
-    assert.deepEqual(Array.from(items, item => item.id), ["edit-project", "codexdc-project-color", "project-actions-separator", "remove-project"]);
+    assert.deepEqual(Array.from(items, item => item.id),
+      ["edit-project", "codexdc-project-color", "codexdc-project-visibility", "project-actions-separator", "remove-project"]);
     assert.equal(stock.length, 3);
     assert.equal(items[1].message.defaultMessage, "Project color…");
     assert.equal(items[1].selectAfterClose, true);
     items[1].onSelect();
     assert.equal(selected, 1);
 
+    let toggled = 0;
+    header.addEventListener("codexdc:toggle-project-visibility", () => { toggled++; });
+    const visibilityLabel = () => Array.from(actionsRef.current.getContextMenuItems() as any[])
+      .find(item => item.id === "codexdc-project-visibility")?.message.defaultMessage;
+    assert.equal(visibilityLabel(), "Hide project");
+    items[2].onSelect();
+    assert.equal(toggled, 1);
+    const state = (value: unknown) => document.documentElement.setAttribute("data-codexdc-hidden-projects", JSON.stringify(value));
+    state({ projects: { project: { label: "Folder", auto: true } } });
+    assert.equal(visibilityLabel(), "Unhide project");
+    state({ error: "Unsupported" });
+    assert.equal(visibilityLabel(), undefined);
+    document.documentElement.removeAttribute("data-codexdc-hidden-projects");
+
     const oldHandle = actionsRef.current;
     actionsRef.current = { getContextMenuItems: original };
     header.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true }));
     assert.equal(oldHandle.getContextMenuItems, original);
-    assert.equal(actionsRef.current.getContextMenuItems().length, 4);
+    assert.equal(actionsRef.current.getContextMenuItems().length, 5);
     await install(false);
     assert.equal(actionsRef.current.getContextMenuItems, original);
     items[1].onSelect();
@@ -107,7 +122,8 @@ test("linked project context menu wraps only its own nested actions ref", async 
     assert.equal(handle.getContextMenuItems, original);
     menuProps.linkedLocalProjectId = "local-id";
     open();
-    assert.deepEqual(Array.from(handle.getContextMenuItems(), item => item.id), ["codexdc-project-color", "settings"]);
+    assert.deepEqual(Array.from(handle.getContextMenuItems(), item => item.id),
+      ["codexdc-project-color", "codexdc-project-visibility", "settings"]);
     await install(false);
     assert.equal(handle.getContextMenuItems, original);
   } finally { dom.window.close(); }
@@ -279,7 +295,7 @@ test("page bridge answers thread projects from Activity groups and the sidebar's
   };
   try {
     let announced = 0;
-    doc.addEventListener("codexdc:project-colors-bridge", () => { announced++; });
+    doc.addEventListener("codexdc:project-manager-bridge", () => { announced++; });
     await install(true, async () => { throw new Error("Thread lookups load no modules"); });
     assert.equal(announced, 1);
     const activity = row("local:a", { memoizedProps: { secondaryContent: { props: { projectGroup: { projectId: "p", projectKind: "remote" } } } }, return: provider });
