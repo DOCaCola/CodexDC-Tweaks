@@ -318,17 +318,24 @@ test("page bridge answers thread projects from Activity groups and the sidebar's
 const chatRow = '<div data-app-action-sidebar-thread-row data-app-action-sidebar-thread-id="local:one"><span>Chat</span></div>';
 
 test("page bridge finds a chat's ID without reading its neighbors", async () => {
-  const { dom, install } = page('<div role="list">' + chatRow + chatRow + "</div>");
+  const title = '<button class="conversation-header-control text-conversation-title">Chat</button>';
+  const { dom, install } = page('<div role="list">' + chatRow + chatRow + "</div>" + title + title);
   const list = dom.window.document.querySelector("[role='list']")!;
   const [named, pending] = list.children as any;
   const above = { stateNode: list, memoizedProps: {}, return: { memoizedProps: { conversationId: "open-chat" }, return: null } };
   named.__reactFiber$test = { memoizedProps: {}, return: { memoizedProps: { entry: { conversationId: "real" } }, return: above } };
   pending.__reactFiber$test = { memoizedProps: {}, return: { memoizedProps: { entry: { conversationId: null } }, return: above } };
+  const [open, starting] = dom.window.document.querySelectorAll("button") as any;
+  const outside = { memoizedProps: { conversationId: "other" }, return: null };
+  open.__reactFiber$test = { memoizedProps: {}, return: { memoizedProps: { conversationId: "open-chat" }, return: outside } };
+  starting.__reactFiber$test = { memoizedProps: {}, return: { memoizedProps: { conversationId: null }, return: outside } };
   try {
     await install(true);
-    for (const row of [named, pending]) row.dispatchEvent(new dom.window.Event("codexdc:chat-id"));
+    for (const node of [named, pending, open, starting]) node.dispatchEvent(new dom.window.Event("codexdc:chat-id"));
     assert.equal(named.getAttribute("data-codexdc-chat-id"), "real");
     assert.equal(pending.hasAttribute("data-codexdc-chat-id"), false);
+    assert.equal(open.getAttribute("data-codexdc-chat-id"), "open-chat");
+    assert.equal(starting.hasAttribute("data-codexdc-chat-id"), false);
   } finally { await install(false); dom.window.close(); }
 });
 

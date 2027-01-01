@@ -29,6 +29,7 @@ async function installPageBridge(enabled, loadModule = url => import(url)) {
 
   const projectRow = "[data-app-action-sidebar-project-row][data-app-action-sidebar-project-id]";
   const chatRow = "[data-app-action-sidebar-thread-row][data-app-action-sidebar-thread-id]";
+  const chatTitle = "button.conversation-header-control.text-conversation-title";
   function linkedMenuActions(menu, localId) {
     if (!menu || !localId) return null;
     if (Array.isArray(menu)) {
@@ -127,15 +128,16 @@ async function installPageBridge(enabled, loadModule = url => import(url)) {
     row.setAttribute("data-codexdc-project-thread", JSON.stringify(threadProject(row)));
   };
   const onChatId = event => {
-    const row = event.target;
-    if (!(row instanceof Element) || !row.matches(chatRow)) return;
-    const fiberKey = Object.getOwnPropertyNames(row).find(name => name.startsWith("__reactFiber$"));
-    for (let fiber = row[fiberKey]; fiber; fiber = fiber.return) {
+    const node = event.target;
+    if (!(node instanceof Element) || !node.matches(chatRow + ", " + chatTitle)) return;
+    const fiberKey = Object.getOwnPropertyNames(node).find(name => name.startsWith("__reactFiber$"));
+    for (let fiber = node[fiberKey]; fiber; fiber = fiber.return) {
       // Everything above the list belongs to other chats.
       if (fiber.stateNode instanceof Element && fiber.stateNode.matches("[role='list'], [data-app-action-sidebar-scroll]")) return;
-      const id = fiber.memoizedProps?.entry?.conversationId ?? fiber.memoizedProps?.conversationId;
-      if (typeof id !== "string") continue;
-      row.setAttribute("data-codexdc-chat-id", id);
+      const id = (fiber.memoizedProps?.entry ?? fiber.memoizedProps)?.conversationId;
+      if (id === undefined) continue;
+      // Null while the chat is being created.
+      if (id !== null) node.setAttribute("data-codexdc-chat-id", id);
       return;
     }
   };

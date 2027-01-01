@@ -914,3 +914,54 @@ test("the chat menu offers an icon after Rename, and the picker saves or clears 
     assert.equal(entry(menu), null);
   } finally { h.dom.window.close(); }
 });
+
+test("the title above a chat shows its icon and offers it in the title's menu", async () => {
+  const h = setup({ chatIcons: { "local:one": "🚀" } });
+  try {
+    h.doc.addEventListener("codexdc:chat-id", event => {
+      const node = event.target as any;
+      if (node.testChatId) node.setAttribute("data-codexdc-chat-id", node.testChatId);
+    }, true);
+    const title = (chat: string, attributes = "") => {
+      const box = h.doc.createElement("div");
+      box.innerHTML = '<button class="conversation-header-control text-conversation-title" aria-haspopup="menu" id="title-' + chat + '" ' + attributes
+        + '><span class="min-w-0 truncate"><span class="block truncate">Chat</span></span></button>';
+      const button = box.firstElementChild as HTMLButtonElement;
+      (button as any).testChatId = chat;
+      button.getBoundingClientRect = () => ({ left: 336, bottom: 73 }) as DOMRect;
+      h.doc.body.append(box);
+      return button;
+    };
+    const one = title("one");
+    const two = title("two");
+    const cloud = title("one", "data-chat-title-menu");
+    await h.settle();
+    assert.equal(one.getAttribute(iconAttr), "🚀");
+    assert.equal(two.hasAttribute(iconAttr), false);
+    assert.equal(cloud.hasAttribute(iconAttr), false, "ChatGPT chats have other IDs");
+
+    const menu = h.doc.createElement("div");
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("aria-labelledby", two.id);
+    menu.dataset.state = "open";
+    menu.innerHTML = '<div role="menuitem" aria-keyshortcuts="R"><span data-menu-row-content>Umbenennen</span></div><div role="menuitem">Teilen</div>';
+    menu.addEventListener("keydown", event => { if (event.key === "Escape") menu.remove(); });
+    h.doc.body.append(menu);
+    await h.settle();
+    const entry = menu.querySelector<HTMLButtonElement>(".codexdc-project-chat-icon-menu")!;
+    assert.equal(entry.previousElementSibling?.textContent, "Umbenennen");
+    entry.click();
+    await h.settle();
+    const popup = h.doc.querySelector<HTMLElement>(".codexdc-chat-icon-popup")!;
+    assert.deepEqual([popup.style.left, popup.style.top], ["336px", "77px"], "The picker opens below the title");
+    const picker = popup.querySelector("[data-codexdc-emoji-picker]")!;
+    picker.setAttribute("data-codexdc-emoji", "🎨");
+    picker.dispatchEvent(new h.dom.window.Event("codexdc:emoji-selected", { bubbles: true }));
+    h.sync();
+    assert.deepEqual(h.stored.chatIcons, { "local:one": "🚀", "local:two": "🎨" });
+    assert.equal(two.getAttribute(iconAttr), "🎨");
+    h.controller.stop();
+    assert.equal(one.hasAttribute(iconAttr), false);
+    assert.equal(two.hasAttribute(iconAttr), false);
+  } finally { h.dom.window.close(); }
+});

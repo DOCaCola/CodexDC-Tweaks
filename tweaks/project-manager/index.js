@@ -19,6 +19,9 @@ const VISIBILITY_BUTTON = "data-codexdc-project-visibility-button";
 const OPENED_PROJECT = "data-codexdc-opened-project";
 const CHAT_ICON = "data-codexdc-chat-icon";
 const CHAT_ID = "data-codexdc-chat-id";
+// The title above a chat, which opens the chat's menu. ChatGPT chats have their
+// own kind of title and no sidebar rows that could show an icon.
+const CHAT_TITLE = "button.conversation-header-control.text-conversation-title[aria-haspopup='menu']:not([data-chat-title-menu])";
 const SEARCH_BUTTON = ":is(nav, [role='navigation'], [data-sidebar-navigation-root]) .gap-toolbar-action > .contents > button[aria-haspopup='dialog'][data-pill]";
 const SVG = "http://www.w3.org/2000/svg";
 const COLOR_ICON = '<path d="M8 1.5a6.5 6.5 0 1 0 0 13h1a1.5 1.5 0 0 0 1.1-2.5c-.4-.5 0-1.3.7-1.3h.7a3 3 0 0 0 3-3A6.3 6.3 0 0 0 8 1.5Z" fill="none" stroke="currentColor"/><g fill="currentColor"><circle cx="4.5" cy="6" r="1"/><circle cx="7" cy="4" r="1"/><circle cx="10" cy="4.5" r="1"/><circle cx="12" cy="7" r="1"/></g>';
@@ -58,12 +61,12 @@ function automaticColor(key) {
   return PALETTE[(hash >>> 0) % 6][0];
 }
 
-// The sidebar's key for a chat. One created since the app started keeps a
-// temporary key until the next start, so ask the page bridge for its real ID.
-// Null until the chat has one.
+// The sidebar's key for the chat of a row or title. A chat created since the app
+// started keeps a temporary key until the next start, and a title has none, so
+// ask the page bridge for the real ID. Null until the chat has one.
 function chatKey(node) {
   const key = node.getAttribute("data-app-action-sidebar-thread-id");
-  if (!key.startsWith("local:client-new-thread:")) return key;
+  if (key !== null && !key.startsWith("local:client-new-thread:")) return key;
   node.dispatchEvent(new node.ownerDocument.defaultView.Event("codexdc:chat-id"));
   const id = node.getAttribute(CHAT_ID);
   node.removeAttribute(CHAT_ID);
@@ -103,9 +106,11 @@ ${PALETTE.map(([id, , value]) => `[${COLOR}="${id}"] { --codexdc-project-accent:
   color: color-mix(in srgb, var(--codexdc-project-accent) 80%, var(--color-text));
 }
 [${HIDDEN_ROW}] { opacity: 0.6; }
-/* Drawn by the row, so Codex can rename or replace the title underneath. */
-[${CHAT_ICON}] [data-thread-title] { display: flex; }
-[${CHAT_ICON}] [data-thread-title]::before { content: var(--codexdc-chat-icon) / ""; flex: none; margin-inline-end: 6px; }
+/* Drawn by CSS, so Codex can rename or replace the title text. */
+[${CHAT_ICON}] [data-thread-title], button[${CHAT_ICON}] > .truncate { display: flex; }
+:is([${CHAT_ICON}] [data-thread-title], button[${CHAT_ICON}] > .truncate)::before {
+  content: var(--codexdc-chat-icon) / ""; flex: none; margin-inline-end: 6px;
+}
 .codexdc-chat-icon-popup { position: fixed; margin: 0; border: 0; padding: 0; overflow: visible; background: transparent; color: var(--color-text); }
 [data-codexdc-emoji-picker][data-codexdc-picker-state="error"]::after {
   content: "This Codex version has no supported emoji picker."; display: block; padding: 12px 16px; border-radius: 12px;
@@ -264,6 +269,7 @@ function createProjectManager(api, doc, initial, save) {
     for (const root of sidebars.keys()) {
       for (const node of root.querySelectorAll(THREAD)) paintIcon(node);
     }
+    for (const title of doc.querySelectorAll(CHAT_TITLE)) paintIcon(title);
   }
   function projectIdentities() {
     const projects = new Map();
@@ -715,10 +721,12 @@ function createProjectManager(api, doc, initial, save) {
     picker.setAttribute("data-codexdc-emoji-picker", "");
     picker.setAttribute("data-codexdc-emoji", settings.chatIcons[chat] ?? "");
     popup.append(picker);
-    // Beside the chat, inside the window. Codex's picker is 360 by 350 pixels.
+    // Beside the row or below the title, inside the window. Codex's picker is
+    // 360 by 350 pixels.
     const bounds = node.getBoundingClientRect();
-    popup.style.left = Math.max(8, Math.min(bounds.right + 8, win.innerWidth - 368)) + "px";
-    popup.style.top = Math.max(8, Math.min(bounds.top, win.innerHeight - 358)) + "px";
+    const [left, top] = node.matches(CHAT_TITLE) ? [bounds.left, bounds.bottom + 4] : [bounds.right + 8, bounds.top];
+    popup.style.left = Math.max(8, Math.min(left, win.innerWidth - 368)) + "px";
+    popup.style.top = Math.max(8, Math.min(top, win.innerHeight - 358)) + "px";
     picker.addEventListener("codexdc:emoji-selected", () => {
       save({ chatIcon: { chat, emoji: picker.getAttribute("data-codexdc-emoji") || null } });
       popup.hidePopover();
@@ -770,22 +778,20 @@ function createProjectManager(api, doc, initial, save) {
   function closeMenu(menu) {
     menu.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   }
-  function attachChatMenu(menu, items) {
-    // Codex marks the row whose context menu is open.
-    const row = doc.querySelector(`${SIDEBAR} ${THREAD}[data-context-menu-open]`);
+  function attachChatMenu(menu, items, node) {
     // The rename accelerator is independent of the UI language. The menu for
     // several selected chats does not have it.
     const rename = menuTemplate(items.find(item => item.getAttribute("aria-keyshortcuts") === "R"));
-    const chat = row && rename.templateContent && chatKey(row);
+    const chat = node && rename.templateContent && chatKey(node);
     if (!chat) return;
     const button = menuButton(rename, "chat-icon", "Chat icon…", SMILE_ICON);
     button.addEventListener("click", () => {
       closeMenu(menu);
-      // The closing menu returns the focus to the row, so wait until it is gone.
+      // The closing menu returns the focus to the chat, so wait until it is gone.
       win.requestAnimationFrame(function open() {
-        if (stopped || !row.isConnected) return;
+        if (stopped || !node.isConnected) return;
         if (menu.isConnected) win.requestAnimationFrame(open);
-        else openIconPicker(row, chat);
+        else openIconPicker(node, chat);
       });
     });
     rename.template.after(button);
@@ -801,12 +807,17 @@ function createProjectManager(api, doc, initial, save) {
     const items = [...menu.querySelectorAll('[role="menuitem"]')].filter(item => item.closest('[role="menu"]') === menu);
     // Context menus have no trigger that labels them. Submenus do.
     if (!menu.hasAttribute("aria-labelledby")) {
-      attachChatMenu(menu, items);
+      // Codex marks the row whose context menu is open.
+      attachChatMenu(menu, items, doc.querySelector(`${SIDEBAR} ${THREAD}[data-context-menu-open]`));
       return;
     }
     // Radix portals live under document.body. The trigger, not the location
-    // of the menu, identifies the project in both desktop menu layouts.
+    // of the menu, identifies the chat or project in both desktop menu layouts.
     const trigger = doc.getElementById(menu.getAttribute("aria-labelledby"));
+    if (trigger?.matches(CHAT_TITLE)) {
+      attachChatMenu(menu, items, trigger);
+      return;
+    }
     const header = trigger?.closest(HEADER);
     if (!header?.closest(SIDEBAR) || !trigger.matches("button[aria-haspopup='menu']")) return;
     const surface = menu.closest("[data-native-menu-root]");
@@ -861,6 +872,7 @@ function createProjectManager(api, doc, initial, save) {
       for (const node of record.addedNodes) {
         for (const root of matching(node, SIDEBAR)) attachSidebar(root);
         for (const popup of matching(node, OPEN_MENU)) attachMenu(popup);
+        for (const title of matching(node, CHAT_TITLE)) paintIcon(title);
         for (const search of matching(node, SEARCH_BUTTON)) attachVisibilityButton(search);
       }
     }
@@ -874,6 +886,7 @@ function createProjectManager(api, doc, initial, save) {
   bodyObserver.observe(doc.body, { subtree: true, childList: true, attributeFilter: ["data-state"] });
   for (const root of doc.querySelectorAll(SIDEBAR)) attachSidebar(root);
   for (const menu of doc.querySelectorAll(OPEN_MENU)) attachMenu(menu);
+  for (const title of doc.querySelectorAll(CHAT_TITLE)) paintIcon(title);
   for (const search of doc.querySelectorAll(SEARCH_BUTTON)) attachVisibilityButton(search);
   if (frame !== null) {
     // Paint an already-mounted sidebar immediately on a Store hot reload.

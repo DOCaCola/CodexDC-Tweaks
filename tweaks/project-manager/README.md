@@ -56,14 +56,14 @@ Projects linked to ChatGPT share the color of their local project.
 
 ## Chat icons
 
-Choose **Chat icon…** in a chat's context menu to pick an emoji. It appears in
-front of the chat's title everywhere the sidebar lists the chat, including
-Activity view. Open the picker again to choose another emoji or **Clear** to
-remove it. The title itself stays unchanged, so the icon does not appear in the
-chat's header, in search or on other devices.
+Choose **Chat icon…** in a chat's context menu, or in the menu of the title above
+the open chat, to pick an emoji. It appears in front of that title and everywhere
+the sidebar lists the chat, including Activity view. Open the picker again to
+choose another emoji or **Clear** to remove it. The title text itself stays
+unchanged, so the icon does not appear in search or on other devices.
 
-Lists that the Departments tweak draws itself show no icons. Windows has no flag
-emojis and shows their country letters.
+ChatGPT chats and lists that the Departments tweak draws itself show no icons.
+Windows has no flag emojis and shows their country letters.
 
 ## Settings storage
 

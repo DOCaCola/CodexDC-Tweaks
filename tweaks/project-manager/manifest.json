@@ -1,7 +1,7 @@
 {
   "id": "local.project-manager",
   "name": "Project Manager",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Color projects and their conversations, put emoji icons in front of chat titles, hide projects you do not need, and optionally hide the ones you have not used for a while. A sidebar button shows hidden projects again. Replaces Project Colors and takes over its settings.",
   "iconUrl": "./icon.png",
   "scope": "both",
