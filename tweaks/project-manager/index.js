@@ -17,6 +17,8 @@ const HIDDEN_PROJECTS = "data-codexdc-hidden-projects";
 const HIDDEN_ROW = "data-codexdc-project-hidden";
 const VISIBILITY_BUTTON = "data-codexdc-project-visibility-button";
 const OPENED_PROJECT = "data-codexdc-opened-project";
+const CHAT_ICON = "data-codexdc-chat-icon";
+const CHAT_ID = "data-codexdc-chat-id";
 const SEARCH_BUTTON = ":is(nav, [role='navigation'], [data-sidebar-navigation-root]) .gap-toolbar-action > .contents > button[aria-haspopup='dialog'][data-pill]";
 const SVG = "http://www.w3.org/2000/svg";
 const COLOR_ICON = '<path d="M8 1.5a6.5 6.5 0 1 0 0 13h1a1.5 1.5 0 0 0 1.1-2.5c-.4-.5 0-1.3.7-1.3h.7a3 3 0 0 0 3-3A6.3 6.3 0 0 0 8 1.5Z" fill="none" stroke="currentColor"/><g fill="currentColor"><circle cx="4.5" cy="6" r="1"/><circle cx="7" cy="4" r="1"/><circle cx="10" cy="4.5" r="1"/><circle cx="12" cy="7" r="1"/></g>';
@@ -33,6 +35,7 @@ const PALETTE = [
 ];
 const OPTIONS = [["none", "None", null], ["auto", "Auto", null], ...PALETTE];
 const isCustom = color => /^#[0-9a-f]{6}$/i.test(color);
+const SMILE_ICON = '<g fill="none" stroke="currentColor" stroke-linecap="round"><circle cx="8" cy="8" r="6.5"/><path d="M5.25 9.5a3.25 3.25 0 0 0 5.5 0"/></g><g fill="currentColor"><circle cx="5.75" cy="6.25" r=".9"/><circle cx="10.25" cy="6.25" r=".9"/></g>';
 
 function conversationProject(node, projectsById) {
   // The main-world page bridge reads the row's project identity from live
@@ -53,6 +56,18 @@ function automaticColor(key) {
   let hash = 2166136261;
   for (let i = 0; i < key.length; i++) hash = Math.imul(hash ^ key.charCodeAt(i), 16777619);
   return PALETTE[(hash >>> 0) % 6][0];
+}
+
+// The sidebar's key for a chat. One created since the app started keeps a
+// temporary key until the next start, so ask the page bridge for its real ID.
+// Null until the chat has one.
+function chatKey(node) {
+  const key = node.getAttribute("data-app-action-sidebar-thread-id");
+  if (!key.startsWith("local:client-new-thread:")) return key;
+  node.dispatchEvent(new node.ownerDocument.defaultView.Event("codexdc:chat-id"));
+  const id = node.getAttribute(CHAT_ID);
+  node.removeAttribute(CHAT_ID);
+  return id && "local:" + id;
 }
 
 function styleText() {
@@ -88,6 +103,14 @@ ${PALETTE.map(([id, , value]) => `[${COLOR}="${id}"] { --codexdc-project-accent:
   color: color-mix(in srgb, var(--codexdc-project-accent) 80%, var(--color-text));
 }
 [${HIDDEN_ROW}] { opacity: 0.6; }
+/* Drawn by the row, so Codex can rename or replace the title underneath. */
+[${CHAT_ICON}] [data-thread-title] { display: flex; }
+[${CHAT_ICON}] [data-thread-title]::before { content: var(--codexdc-chat-icon) / ""; flex: none; margin-inline-end: 6px; }
+.codexdc-chat-icon-popup { position: fixed; margin: 0; border: 0; padding: 0; overflow: visible; background: transparent; color: var(--color-text); }
+[data-codexdc-emoji-picker][data-codexdc-picker-state="error"]::after {
+  content: "This Codex version has no supported emoji picker."; display: block; padding: 12px 16px; border-radius: 12px;
+  border: 1px solid var(--color-border); background: var(--color-background-surface-elevated-secondary, Canvas); font-size: 13px;
+}
 .codexdc-project-color-dialog {
   width: 100vw; height: 100dvh; max-width: none; max-height: none;
   margin: 0; border: 0; padding: 0; background: transparent;
@@ -161,6 +184,7 @@ function createProjectManager(api, doc, initial, save) {
   let tint = initial.tintBackgrounds;
   let frame = null;
   let dialog = null;
+  let iconPopup = null;
   let stopped = false;
   let nextControlId = 0;
   const style = doc.createElement("style");
@@ -220,6 +244,25 @@ function createProjectManager(api, doc, initial, save) {
       const key = conversationProject(node, projects);
       conversations.set(node, key);
       paintConversation(node, key);
+    }
+    repaintIcons();
+  }
+  function paintIcon(node) {
+    const icon = settings.chatIcons[chatKey(node)];
+    if (icon === undefined) clearIcon(node);
+    else if (node.getAttribute(CHAT_ICON) !== icon) {
+      node.setAttribute(CHAT_ICON, icon);
+      node.style.setProperty("--codexdc-chat-icon", JSON.stringify(icon));
+    }
+  }
+  function clearIcon(node) {
+    if (!node.hasAttribute(CHAT_ICON)) return;
+    node.removeAttribute(CHAT_ICON);
+    node.style.removeProperty("--codexdc-chat-icon");
+  }
+  function repaintIcons() {
+    for (const root of sidebars.keys()) {
+      for (const node of root.querySelectorAll(THREAD)) paintIcon(node);
     }
   }
   function projectIdentities() {
@@ -368,7 +411,9 @@ function createProjectManager(api, doc, initial, save) {
   function scan(node) {
     const headers = matching(node, HEADER);
     for (const header of headers) dirty.add(header);
-    const threads = matching(node, THREAD).filter(thread => !thread.closest(GROUP));
+    const chats = matching(node, THREAD);
+    for (const chat of chats) paintIcon(chat);
+    const threads = chats.filter(thread => !thread.closest(GROUP));
     for (const thread of threads) dirtyConversations.add(thread);
     if (headers.length || threads.length) schedule();
   }
@@ -661,7 +706,42 @@ function createProjectManager(api, doc, initial, save) {
   }
   const onProjectColor = event => openProjectColor(event.target);
 
-  function menuButton(template, templateContent, slot, name, text, markup) {
+  function openIconPicker(node, chat) {
+    iconPopup?.remove();
+    const popup = iconPopup = doc.createElement("div");
+    popup.className = "codexdc-chat-icon-popup";
+    popup.setAttribute("popover", "auto");
+    const picker = doc.createElement("div");
+    picker.setAttribute("data-codexdc-emoji-picker", "");
+    picker.setAttribute("data-codexdc-emoji", settings.chatIcons[chat] ?? "");
+    popup.append(picker);
+    // Beside the chat, inside the window. Codex's picker is 360 by 350 pixels.
+    const bounds = node.getBoundingClientRect();
+    popup.style.left = Math.max(8, Math.min(bounds.right + 8, win.innerWidth - 368)) + "px";
+    popup.style.top = Math.max(8, Math.min(bounds.top, win.innerHeight - 358)) + "px";
+    picker.addEventListener("codexdc:emoji-selected", () => {
+      save({ chatIcon: { chat, emoji: picker.getAttribute("data-codexdc-emoji") || null } });
+      popup.hidePopover();
+    });
+    // Typing in the picker must not reach the app's shortcuts.
+    popup.addEventListener("keydown", event => event.stopPropagation());
+    popup.addEventListener("beforetoggle", event => {
+      if (event.newState === "closed") win.queueMicrotask(() => popup.remove());
+    });
+    doc.body.append(popup);
+    popup.showPopover();
+    picker.dispatchEvent(new win.Event("codexdc:emoji-picker", { bubbles: true }));
+  }
+  function onChooseIcon(event) {
+    const chat = chatKey(event.target);
+    if (chat) openIconPicker(event.target, chat);
+  }
+
+  function menuTemplate(item) {
+    const slot = item?.querySelector("[data-leading-icon-slot]");
+    return { template: item, slot, templateContent: slot?.parentElement ?? item?.querySelector("[data-menu-row-content]") };
+  }
+  function menuButton({ template, templateContent, slot }, name, text, markup) {
     const button = doc.createElement("button");
     button.type = "button";
     button.className = `${template.className} codexdc-project-${name}-menu`;
@@ -687,6 +767,30 @@ function createProjectManager(api, doc, initial, save) {
     button.append(wrapper);
     return button;
   }
+  function closeMenu(menu) {
+    menu.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  }
+  function attachChatMenu(menu, items) {
+    // Codex marks the row whose context menu is open.
+    const row = doc.querySelector(`${SIDEBAR} ${THREAD}[data-context-menu-open]`);
+    // The rename accelerator is independent of the UI language. The menu for
+    // several selected chats does not have it.
+    const rename = menuTemplate(items.find(item => item.getAttribute("aria-keyshortcuts") === "R"));
+    const chat = row && rename.templateContent && chatKey(row);
+    if (!chat) return;
+    const button = menuButton(rename, "chat-icon", "Chat icon…", SMILE_ICON);
+    button.addEventListener("click", () => {
+      closeMenu(menu);
+      // The closing menu returns the focus to the row, so wait until it is gone.
+      win.requestAnimationFrame(function open() {
+        if (stopped || !row.isConnected) return;
+        if (menu.isConnected) win.requestAnimationFrame(open);
+        else openIconPicker(row, chat);
+      });
+    });
+    rename.template.after(button);
+    menuItems.set(menu, [button]);
+  }
   function attachMenu(menu) {
     const existing = menuItems.get(menu);
     if (!menu.matches(OPEN_MENU)) {
@@ -694,28 +798,31 @@ function createProjectManager(api, doc, initial, save) {
       return;
     }
     if (existing?.[0].isConnected) return;
+    const items = [...menu.querySelectorAll('[role="menuitem"]')].filter(item => item.closest('[role="menu"]') === menu);
+    // Context menus have no trigger that labels them. Submenus do.
+    if (!menu.hasAttribute("aria-labelledby")) {
+      attachChatMenu(menu, items);
+      return;
+    }
     // Radix portals live under document.body. The trigger, not the location
     // of the menu, identifies the project in both desktop menu layouts.
     const trigger = doc.getElementById(menu.getAttribute("aria-labelledby"));
     const header = trigger?.closest(HEADER);
     if (!header?.closest(SIDEBAR) || !trigger.matches("button[aria-haspopup='menu']")) return;
     const surface = menu.closest("[data-native-menu-root]");
-    const items = [...menu.querySelectorAll('[role="menuitem"]')].filter(item => item.closest('[role="menu"]') === menu);
     // The edit accelerator is independent of the UI language.
     const edit = items.find(item => item.getAttribute("aria-keyshortcuts") === "E");
-    const template = edit ?? items.find(item => !item.matches("[aria-haspopup],:disabled"));
-    const slot = template?.querySelector("[data-leading-icon-slot]");
-    const templateContent = slot?.parentElement ?? template?.querySelector("[data-menu-row-content]");
-    if (!templateContent) return;
+    const source = menuTemplate(edit ?? items.find(item => !item.matches("[aria-haspopup],:disabled")));
+    if (!source.templateContent) return;
 
     function add(name, text, markup, eventName) {
-      const button = menuButton(template, templateContent, slot, name, text, markup);
+      const button = menuButton(source, name, text, markup);
       const run = () => {
         if (!stopped && header.isConnected) header.dispatchEvent(new win.Event(eventName, { bubbles: true }));
       };
       button.addEventListener("click", () => {
         if (!surface) {
-          menu.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+          closeMenu(menu);
           win.requestAnimationFrame(run);
           return;
         }
@@ -733,7 +840,7 @@ function createProjectManager(api, doc, initial, save) {
         "codexdc:toggle-project-visibility"));
     }
     if (edit && items.at(-1) !== edit) edit.after(...buttons);
-    else template.before(...buttons);
+    else source.template.before(...buttons);
     menuItems.set(menu, buttons);
   }
   const bodyObserver = new win.MutationObserver(records => {
@@ -775,6 +882,7 @@ function createProjectManager(api, doc, initial, save) {
     flush();
   }
   doc.addEventListener("codexdc:open-project-color", onProjectColor);
+  doc.addEventListener("codexdc:choose-chat-icon", onChooseIcon);
   doc.addEventListener("codexdc:toggle-project-visibility", toggleProject);
   doc.addEventListener("codexdc:hidden-projects", onHiddenProjects);
   doc.addEventListener("codexdc:project-opened", onProjectOpened);
@@ -907,7 +1015,9 @@ function createProjectManager(api, doc, initial, save) {
     const visibilityChanged = !["autoHide", "autoHideDays", "hiddenProjects", "shownProjects"].every(same);
     const controlsChanged = !same("autoHide") || !same("autoHideDays");
     const colorsChanged = tint !== next.tintBackgrounds || JSON.stringify(colors) !== JSON.stringify(next.projectColors);
+    const iconsChanged = !same("chatIcons");
     settings = next;
+    if (iconsChanged) repaintIcons();
     if (visibilityChanged) {
       sendVisibility();
       onHiddenProjects();
@@ -937,6 +1047,7 @@ function createProjectManager(api, doc, initial, save) {
       for (const observer of sidebars.values()) observer.disconnect();
       if (frame !== null) win.cancelAnimationFrame(frame);
       doc.removeEventListener("codexdc:open-project-color", onProjectColor);
+      doc.removeEventListener("codexdc:choose-chat-icon", onChooseIcon);
       doc.removeEventListener("codexdc:toggle-project-visibility", toggleProject);
       doc.removeEventListener("codexdc:project-opened", onProjectOpened);
       doc.removeEventListener("codexdc:hidden-projects", onHiddenProjects);
@@ -946,10 +1057,12 @@ function createProjectManager(api, doc, initial, save) {
       visibilityButtons.clear();
       unregister.unregister();
       dialog?.remove();
+      iconPopup?.remove();
       for (const buttons of menuItems.values()) for (const button of buttons) button.remove();
       menuItems.clear();
       for (const row of rows.values()) clear(row);
       for (const node of conversations.keys()) clearConversation(node);
+      for (const node of doc.querySelectorAll("[" + CHAT_ICON + "]")) clearIcon(node);
       style.remove();
       for (const root of settingsRoots) {
         root.replaceChildren();

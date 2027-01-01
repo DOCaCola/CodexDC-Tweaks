@@ -1,7 +1,7 @@
 # Project Manager
 
-Colors projects in the sidebar and hides the ones you do not need. It replaces
-Project Colors.
+Colors projects in the sidebar, adds icons to chats and hides the projects you
+do not need. It replaces Project Colors.
 
 ## Hiding projects
 
@@ -54,11 +54,22 @@ the color picker from the Appearance settings and accepts six-digit hex values.
 
 Projects linked to ChatGPT share the color of their local project.
 
+## Chat icons
+
+Choose **Chat icon…** in a chat's context menu to pick an emoji. It appears in
+front of the chat's title everywhere the sidebar lists the chat, including
+Activity view. Open the picker again to choose another emoji or **Clear** to
+remove it. The title itself stays unchanged, so the icon does not appear in the
+chat's header, in search or on other devices.
+
+Lists that the Departments tweak draws itself show no icons. Windows has no flag
+emojis and shows their country letters.
+
 ## Settings storage
 
-Choices are saved by project ID in `storage/local.project-manager.json` in the
-CodexDC user data directory and apply to all windows. Renaming a project keeps
-them, and projects with the same name have separate choices.
+Choices are saved by project or chat ID in `storage/local.project-manager.json`
+in the CodexDC user data directory and apply to all windows. Renaming a project
+or chat keeps them, and projects with the same name have separate choices.
 
 On its first start the tweak imports the colors and the background tint setting
 from Project Colors, then deletes `storage/local.project-colors.json`.
@@ -79,6 +90,12 @@ reads conversation membership and loads the Appearance picker in the main world.
 Recents and pinned conversations use the project that the sidebar resolved for
 them, so chats that Codex keeps outside projects stay uncolored. Coloring uses
 attributes and CSS without layout measurements.
+
+Chat icons use Codex's emoji picker, which `page-bridge.js` loads the first time
+it is needed. If Codex changes the picker, a message appears in its place and
+saved icons stay visible. On Windows the menu entry is added to the menu in the
+page. Where the operating system draws the menu, `page-bridge.js` adds the entry
+to the list that Codex passes on.
 
 Windows is the development platform. macOS needs validation in the real app.
 Coloring was inspired by

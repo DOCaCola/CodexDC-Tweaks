@@ -20,6 +20,8 @@ function createPreferences(storage) {
       hiddenProjects: storage.get("hiddenProjects", {}),
       // Project ID to the time it was last unhidden, which counts as a use.
       shownProjects: storage.get("shownProjects", {}),
+      // Chat key, as in the sidebar's rows, to the emoji in front of its title.
+      chatIcons: storage.get("chatIcons", {}),
     };
   }
   function validKey(key) {
@@ -53,6 +55,16 @@ function createPreferences(storage) {
     if (!Number.isInteger(days) || days < 1 || days > MAX_DAYS) throw new Error("Invalid number of days");
     storage.set("autoHideDays", days);
   }
+  function setChatIcon({ chat, emoji }) {
+    if (typeof chat !== "string" || !chat) throw new Error("Invalid chat");
+    if (emoji !== null && !(typeof emoji === "string" && emoji.length <= 64 && /^[\p{Emoji}\p{Emoji_Component}]+$/u.test(emoji))) {
+      throw new Error("Invalid chat icon");
+    }
+    const icons = { ...storage.get("chatIcons", {}) };
+    if (emoji === null) delete icons[chat];
+    else icons[chat] = emoji;
+    storage.set("chatIcons", icons);
+  }
   return {
     load: snapshot,
     edit(change) {
@@ -61,6 +73,7 @@ function createPreferences(storage) {
       else if (change?.autoHideDays !== undefined) setDays(change.autoHideDays);
       else if (change?.hide) hide(change.hide);
       else if (change?.show) show(change.show);
+      else if (change?.chatIcon) setChatIcon(change.chatIcon);
       else setColor(change?.key, change?.color);
       revision++;
       return snapshot();

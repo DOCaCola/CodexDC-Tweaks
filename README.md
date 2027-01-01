@@ -10,7 +10,7 @@ Install and update them from the **Tweak Store** inside CodexDC.
 | External HTML Links | Use the local URL browser preference for local HTML files |
 | Hide Get Plus Button | Hide the profile upgrade control |
 | Message Timestamps | Show message send times on hover |
-| Project Manager | Color projects and their conversations, hide projects, and optionally hide unused ones automatically |
+| Project Manager | Color projects and their conversations, add emoji icons to chats, hide projects, and optionally hide unused ones automatically |
 | Remember Predictions | Restore the last composer suggestion for an unchanged turn after restarting CodexDC |
 | Restart Session Command | Add a command to restart the shared local backend |
 | Shell Display Fixes | Simplify displayed MSYS shell prefixes on Windows |
@@ -35,7 +35,8 @@ preview. Explicit **Open with** choices and browser automation are unchanged.
 [Project Manager](tweaks/project-manager/README.md) replaces Project Colors and
 imports its settings once. Projects are uncolored by default. **Project color…**
 in a project's menu offers None, Auto, seven colors and Custom, and the project's
-conversations use the same color. **Hide project** removes a project and its
+conversations use the same color. **Chat icon…** in a chat's menu puts an emoji
+in front of its title. **Hide project** removes a project and its
 chats from the sidebar and Activity view, and a button beside Activity view and
 Search shows them again. Opening one of their chats from search or a link unhides the
 project. The tweak's settings can also hide projects that were not used for a

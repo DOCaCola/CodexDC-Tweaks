@@ -314,3 +314,111 @@ test("page bridge answers thread projects from Activity groups and the sidebar's
     assert.equal(pinned.hasAttribute("data-codexdc-project-thread"), false);
   } finally { dom.window.close(); }
 });
+
+const chatRow = '<div data-app-action-sidebar-thread-row data-app-action-sidebar-thread-id="local:one"><span>Chat</span></div>';
+
+test("page bridge finds a chat's ID without reading its neighbors", async () => {
+  const { dom, install } = page('<div role="list">' + chatRow + chatRow + "</div>");
+  const list = dom.window.document.querySelector("[role='list']")!;
+  const [named, pending] = list.children as any;
+  const above = { stateNode: list, memoizedProps: {}, return: { memoizedProps: { conversationId: "open-chat" }, return: null } };
+  named.__reactFiber$test = { memoizedProps: {}, return: { memoizedProps: { entry: { conversationId: "real" } }, return: above } };
+  pending.__reactFiber$test = { memoizedProps: {}, return: { memoizedProps: { entry: { conversationId: null } }, return: above } };
+  try {
+    await install(true);
+    for (const row of [named, pending]) row.dispatchEvent(new dom.window.Event("codexdc:chat-id"));
+    assert.equal(named.getAttribute("data-codexdc-chat-id"), "real");
+    assert.equal(pending.hasAttribute("data-codexdc-chat-id"), false);
+  } finally { await install(false); dom.window.close(); }
+});
+
+test("operating system chat menus get an icon action while the bridge is active", async () => {
+  const { dom, install } = page(chatRow);
+  const win = dom.window as any;
+  const row = win.document.querySelector("[data-app-action-sidebar-thread-row]")!;
+  const shown: string[][] = [];
+  let answer: unknown = { id: "codexdc-chat-icon" };
+  const original = async (items: any[], position: unknown) => {
+    shown.push(Array.from(items, item => item.id));
+    assert.deepEqual(position, { x: 1, y: 2 });
+    return answer;
+  };
+  win.showNativeContextMenu = original;
+  let chosen = 0;
+  row.addEventListener("codexdc:choose-chat-icon", () => { chosen++; });
+  const open = () => row.firstElementChild.dispatchEvent(new win.MouseEvent("contextmenu", { bubbles: true }));
+  const show = (...ids: string[]) => win.showNativeContextMenu(ids.map(id => ({ id })), { x: 1, y: 2 });
+  try {
+    await install(true);
+    assert.equal(win.showNativeContextMenu, original);
+    open();
+    assert.equal((await show("pin", "rename-thread", "archive")).id, null);
+    assert.deepEqual(shown.pop(), ["pin", "rename-thread", "codexdc-chat-icon", "archive"]);
+    assert.equal(chosen, 1);
+    answer = { id: "archive" };
+    open();
+    assert.equal(await show("rename-thread", "archive"), answer);
+    assert.equal(chosen, 1);
+    shown.length = 0;
+    await show("rename-thread");
+    assert.deepEqual(shown.pop(), ["rename-thread"], "Another menu that no chat opened");
+    open();
+    await show("archive");
+    assert.deepEqual(shown.pop(), ["archive"], "Several chats are selected");
+    await install(false);
+    assert.equal(win.showNativeContextMenu, original);
+  } finally { dom.window.close(); }
+});
+
+test("emoji picker bridge mounts Codex's picker with the sidebar's contexts and reports choices", async () => {
+  const { dom, install, settle } = page("<aside data-app-action-sidebar-scroll></aside><div data-codexdc-emoji-picker data-codexdc-emoji='🚀'></div>");
+  const win = dom.window;
+  const node = win.document.querySelector("[data-codexdc-emoji-picker]")!;
+  const sidebar = win.document.querySelector("aside") as any;
+  sidebar.__reactFiber$test = { tag: 5, memoizedProps: {}, return: {
+    tag: 10, type: "Inner", memoizedProps: { value: 1 }, return: { tag: 10, type: "Outer", memoizedProps: { value: 2 }, return: null },
+  } };
+  const React = { version: "test", useState() {}, createElement: (type: any, props: any, ...children: any[]) => ({ type, props, children }) };
+  let rendered: any;
+  let unmounts = 0;
+  const Client = { createRoot: () => ({ render(element: any) { rendered = element; }, unmount() { unmounts++; } }) };
+  const { runtime } = fakeRuntime({ React, Client });
+  const Picker = () => null;
+  const load = (id: string) => id === "emoji" ? { T: Picker } : runtime(id);
+  Object.assign(load, runtime);
+  runtime.m.emoji = { toString: () => 'emoji(e,t,n){l(async()=>(await n.e(1)).SymbolBrowser,{suspendToParent:!0})}' };
+  const choices: (string | null)[] = [];
+  node.addEventListener("codexdc:emoji-selected", () => choices.push(node.getAttribute("data-codexdc-emoji")));
+  const request = async () => { node.dispatchEvent(new win.Event("codexdc:emoji-picker", { bubbles: true })); await settle(); };
+  try {
+    await install(true, async () => ({ __webpack_require__: load }));
+    await request();
+    assert.equal(node.getAttribute("data-codexdc-picker-state"), "ready");
+    assert.deepEqual([rendered.type, rendered.props.value], ["Outer", 2]);
+    const inner = rendered.children[0];
+    assert.deepEqual([inner.type, inner.props.value], ["Inner", 1]);
+    const picker = inner.children[0];
+    assert.equal(picker.type, Picker);
+    assert.deepEqual(Array.from(picker.props.capabilities.emoji.selectedEmojis), ["🚀"]);
+    picker.props.onSelect({ kind: "emoji", value: "😄" });
+    picker.props.onClear();
+    assert.deepEqual(choices, ["😄", ""]);
+    await request();
+    assert.equal(rendered.children[0].children[0].props.onClear, undefined, "Nothing to clear");
+    await install(false);
+    assert.equal(unmounts, 1);
+  } finally { dom.window.close(); }
+});
+
+test("emoji picker bridge reports a build without the picker", async () => {
+  const { dom, install, settle } = page("<aside data-app-action-sidebar-scroll></aside><div data-codexdc-emoji-picker data-codexdc-emoji=''></div>");
+  const node = dom.window.document.querySelector("[data-codexdc-emoji-picker]")!;
+  dom.window.console.error = () => {};
+  const { runtime } = fakeRuntime({ React: { version: "test", useState() {}, createElement() {} }, Client: { createRoot() {} } });
+  try {
+    await install(true, async () => ({ __webpack_require__: runtime }));
+    node.dispatchEvent(new dom.window.Event("codexdc:emoji-picker", { bubbles: true }));
+    await settle();
+    assert.equal(node.getAttribute("data-codexdc-picker-state"), "error");
+  } finally { await install(false); dom.window.close(); }
+});

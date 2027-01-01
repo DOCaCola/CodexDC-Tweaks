@@ -105,3 +105,15 @@ test("hiding is manual by default, and unhiding remembers when it happened", () 
   assert.equal(store.edit({ autoHideDays: 30 }).autoHideDays, 30);
   for (const days of [0, 1.5, "14", 4000]) assert.throws(() => store.edit({ autoHideDays: days }), /Invalid number of days/);
 });
+
+test("chat icons are emojis that can be set and cleared per chat", () => {
+  const store = createPreferences(diskStore());
+  assert.deepEqual(store.load().chatIcons, {});
+  store.edit({ chatIcon: { chat: "local:one", emoji: "👩‍💻" } });
+  assert.deepEqual(store.edit({ chatIcon: { chat: "local:two", emoji: "❤️" } }).chatIcons, { "local:one": "👩‍💻", "local:two": "❤️" });
+  assert.deepEqual(store.edit({ chatIcon: { chat: "local:one", emoji: null } }).chatIcons, { "local:two": "❤️" });
+  for (const emoji of ["", "text", '"; color: red', 1, undefined]) {
+    assert.throws(() => store.edit({ chatIcon: { chat: "local:one", emoji } }), /Invalid chat icon/);
+  }
+  assert.throws(() => store.edit({ chatIcon: { chat: "", emoji: "🚀" } }), /Invalid chat/);
+});

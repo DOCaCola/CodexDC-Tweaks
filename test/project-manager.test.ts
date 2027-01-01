@@ -788,3 +788,129 @@ test("dialog preview shares Auto and tint styling, resets None, and blocks inval
     assert.equal(h.doc.querySelector(".codexdc-project-custom-popup"), null);
   } finally { h.dom.window.close(); }
 });
+
+const iconAttr = "data-codexdc-chat-icon";
+
+test("chat icons appear on every row of a chat and follow changes", async () => {
+  const h = setup({ chatIcons: { "local:one": "🚀" } });
+  try {
+    const nested = activityThread(h.doc, "local:one", null);
+    const recent = recentThread(h.doc, "local:one", null);
+    const other = recentThread(h.doc, "local:two", null);
+    h.first.group.append(nested);
+    h.sidebar.append(recent, other);
+    await h.settle();
+    for (const row of [nested, recent]) {
+      assert.equal(row.getAttribute(iconAttr), "🚀");
+      assert.equal(row.style.getPropertyValue("--codexdc-chat-icon"), '"🚀"');
+    }
+    assert.equal(other.hasAttribute(iconAttr), false);
+
+    h.stored.chatIcons = { "local:two": "🎨" };
+    h.sync();
+    assert.equal(nested.hasAttribute(iconAttr), false);
+    assert.equal(recent.style.getPropertyValue("--codexdc-chat-icon"), "");
+    assert.equal(other.getAttribute(iconAttr), "🎨");
+
+    // Codex can reuse a row for another chat.
+    other.setAttribute("data-app-action-sidebar-thread-id", "local:one");
+    nested.setAttribute("data-app-action-sidebar-thread-id", "local:two");
+    await h.settle();
+    assert.equal(other.hasAttribute(iconAttr), false);
+    assert.equal(nested.getAttribute(iconAttr), "🎨");
+    h.controller.stop();
+    assert.equal(nested.hasAttribute(iconAttr), false);
+    assert.equal(nested.style.getPropertyValue("--codexdc-chat-icon"), "");
+  } finally { h.dom.window.close(); }
+});
+
+test("a new chat's icon is saved under its real ID", async () => {
+  const h = setup({ chatIcons: { "local:real": "🚀" } });
+  try {
+    h.doc.addEventListener("codexdc:chat-id", event => {
+      const row = event.target as any;
+      if (row.testChatId) row.setAttribute("data-codexdc-chat-id", row.testChatId);
+    }, true);
+    const named = recentThread(h.doc, "local:client-new-thread:a", null);
+    (named as any).testChatId = "real";
+    const pending = recentThread(h.doc, "local:client-new-thread:b", null);
+    h.sidebar.append(named, pending);
+    await h.settle();
+    assert.equal(named.getAttribute(iconAttr), "🚀");
+    assert.equal(named.hasAttribute("data-codexdc-chat-id"), false);
+    assert.equal(pending.hasAttribute(iconAttr), false);
+    pending.dispatchEvent(new h.dom.window.Event("codexdc:choose-chat-icon", { bubbles: true }));
+    assert.equal(h.doc.querySelector(".codexdc-chat-icon-popup"), null);
+  } finally { h.cleanup(); }
+});
+
+test("the chat menu offers an icon after Rename, and the picker saves or clears it", async () => {
+  const h = setup();
+  try {
+    const row = recentThread(h.doc, "local:one", null);
+    h.sidebar.append(row);
+    row.getBoundingClientRect = () => ({ right: 300, top: 5000 }) as DOMRect;
+    let requests = 0;
+    h.doc.addEventListener("codexdc:emoji-picker", () => { requests++; });
+    const item = (name: string, attributes = "") =>
+      '<div role="menuitem" ' + attributes + '><span data-menu-row-content><span data-leading-icon-slot="menu"></span><span>' + name + "</span></span></div>";
+    const openMenu = async (markup: string, attributes: Record<string, string> = {}) => {
+      const menu = h.doc.createElement("div");
+      menu.setAttribute("role", "menu");
+      menu.dataset.state = "open";
+      for (const [name, value] of Object.entries(attributes)) menu.setAttribute(name, value);
+      menu.innerHTML = markup;
+      menu.addEventListener("keydown", event => { if (event.key === "Escape") menu.remove(); });
+      h.doc.body.append(menu);
+      await h.settle();
+      return menu;
+    };
+    const entry = (menu: Element) => menu.querySelector<HTMLButtonElement>(".codexdc-project-chat-icon-menu");
+    const stock = item("Anheften") + item("Umbenennen", 'aria-keyshortcuts="R"') + item("Teilen");
+
+    const unrelated = await openMenu(stock);
+    assert.equal(entry(unrelated), null, "The menu does not belong to a chat");
+    unrelated.remove();
+    row.setAttribute("data-context-menu-open", "");
+    const several = await openMenu(item("Archive"));
+    assert.equal(entry(several), null, "Several chats are selected");
+    several.remove();
+    const submenu = await openMenu(stock, { "aria-labelledby": "trigger" });
+    assert.equal(entry(submenu), null);
+    submenu.remove();
+
+    const choose = async (emoji: string) => {
+      const menu = await openMenu(stock);
+      assert.equal(entry(menu)!.previousElementSibling?.textContent, "Umbenennen");
+      assert.equal(entry(menu)!.textContent, "Chat icon…");
+      entry(menu)!.click();
+      assert.equal(menu.isConnected, false);
+      await h.settle();
+      const popup = h.doc.querySelector<HTMLElement>(".codexdc-chat-icon-popup")!;
+      assert.equal(popup.style.left, "308px");
+      assert.equal(popup.style.top, h.dom.window.innerHeight - 358 + "px", "The picker stays inside the window");
+      const picker = popup.querySelector("[data-codexdc-emoji-picker]")!;
+      const before = picker.getAttribute("data-codexdc-emoji");
+      picker.setAttribute("data-codexdc-emoji", emoji);
+      picker.dispatchEvent(new h.dom.window.Event("codexdc:emoji-selected", { bubbles: true }));
+      await h.settle();
+      assert.equal(h.doc.querySelector(".codexdc-chat-icon-popup"), null);
+      h.sync();
+      return before;
+    };
+    assert.equal(await choose("🚀"), "");
+    assert.deepEqual(h.stored.chatIcons, { "local:one": "🚀" });
+    assert.equal(row.getAttribute(iconAttr), "🚀");
+    assert.equal(await choose(""), "🚀");
+    assert.deepEqual(h.stored.chatIcons, {});
+    assert.equal(row.hasAttribute(iconAttr), false);
+    assert.equal(requests, 2);
+
+    const menu = await openMenu(stock);
+    row.dispatchEvent(new h.dom.window.Event("codexdc:choose-chat-icon", { bubbles: true }));
+    assert.ok(h.doc.querySelector(".codexdc-chat-icon-popup"));
+    h.controller.stop();
+    assert.equal(h.doc.querySelector(".codexdc-chat-icon-popup"), null);
+    assert.equal(entry(menu), null);
+  } finally { h.dom.window.close(); }
+});

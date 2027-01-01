@@ -9,6 +9,8 @@ const { installProjectVisibility } = require("./project-visibility.js");
 // - Thread projects. Recents and pinned rows sit outside their project's list.
 //   The sidebar resolves each thread's home container (a Map high above the
 //   row), which the isolated world's fiber snapshots cannot reach.
+// - Chat icons. Codex's emoji picker and, where the operating system draws the
+//   chat menu, the entry that opens it.
 // - Color controls. Codex lazy-loads its Appearance settings from Rspack
 //   chunks. On first use the page loads them through its own module runtime
 //   and reuses their accent dropdown and HexColorPicker components. Modules
@@ -22,8 +24,11 @@ async function installPageBridge(enabled, loadModule = url => import(url)) {
   const projectActions = new Map();
   let active = true;
   let components;
+  let emojiComponents;
+  let chatMenu;
 
   const projectRow = "[data-app-action-sidebar-project-row][data-app-action-sidebar-project-id]";
+  const chatRow = "[data-app-action-sidebar-thread-row][data-app-action-sidebar-thread-id]";
   function linkedMenuActions(menu, localId) {
     if (!menu || !localId) return null;
     if (Array.isArray(menu)) {
@@ -118,11 +123,50 @@ async function installPageBridge(enabled, loadModule = url => import(url)) {
   }
   const onThread = event => {
     const row = event.target;
-    if (!(row instanceof Element) || !row.matches("[data-app-action-sidebar-thread-row][data-app-action-sidebar-thread-id]")) return;
+    if (!(row instanceof Element) || !row.matches(chatRow)) return;
     row.setAttribute("data-codexdc-project-thread", JSON.stringify(threadProject(row)));
   };
+  const onChatId = event => {
+    const row = event.target;
+    if (!(row instanceof Element) || !row.matches(chatRow)) return;
+    const fiberKey = Object.getOwnPropertyNames(row).find(name => name.startsWith("__reactFiber$"));
+    for (let fiber = row[fiberKey]; fiber; fiber = fiber.return) {
+      // Everything above the list belongs to other chats.
+      if (fiber.stateNode instanceof Element && fiber.stateNode.matches("[role='list'], [data-app-action-sidebar-scroll]")) return;
+      const id = fiber.memoizedProps?.entry?.conversationId ?? fiber.memoizedProps?.conversationId;
+      if (typeof id !== "string") continue;
+      row.setAttribute("data-codexdc-chat-id", id);
+      return;
+    }
+  };
 
-  async function loadComponents() {
+  // Codex draws the chat menu in the page on Windows, where the renderer half
+  // adds the entry. Elsewhere it passes the entries to this function.
+  function prepareChatMenu(event) {
+    if (event.type === "keydown" && event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+    const row = event.target instanceof Element ? event.target.closest(chatRow) : null;
+    if (chatMenu) chatMenu.row = row;
+    if (!row || typeof window.showNativeContextMenu !== "function" || window.showNativeContextMenu === chatMenu?.wrapped) return;
+    const original = window.showNativeContextMenu;
+    const menu = chatMenu = {
+      row,
+      async wrapped(items, ...rest) {
+        const target = menu.row;
+        menu.row = null;
+        const rename = items.findIndex(item => item.id === "rename-thread");
+        if (!active || !target?.isConnected || rename < 0) return original.call(window, items, ...rest);
+        const entry = { id: "codexdc-chat-icon", label: "Chat icon…", enabled: true };
+        const choice = await original.call(window, [...items.slice(0, rename + 1), entry, ...items.slice(rename + 1)], ...rest);
+        if (choice?.id !== entry.id) return choice;
+        if (active && target.isConnected) target.dispatchEvent(new Event("codexdc:choose-chat-icon", { bubbles: true }));
+        return { id: null };
+      },
+      restore() { if (window.showNativeContextMenu === menu.wrapped) window.showNativeContextMenu = original; },
+    };
+    window.showNativeContextMenu = menu.wrapped;
+  }
+
+  async function loadRuntime() {
     // Each app page loads one Rspack runtime entry. Importing the page's own,
     // already evaluated module scripts returns those instances without side effects.
     const runtimes = [];
@@ -140,7 +184,22 @@ async function installPageBridge(enabled, loadModule = url => import(url)) {
     const React = loaded(exports => typeof exports?.createElement === "function"
       && typeof exports.useState === "function" && typeof exports.version === "string", "React");
     const client = loaded(exports => typeof exports?.createRoot === "function", "React DOM client");
+    return { runtime, React, client };
+  }
+  async function loadEmojiPicker() {
+    const { runtime, React, client } = await loadRuntime();
+    // The app's wrapper that loads the picker's own chunk when it is rendered.
+    const ids = Object.keys(runtime.m).filter(id => {
+      const source = String(runtime.m[id]);
+      return source.includes(".SymbolBrowser") && source.includes("suspendToParent");
+    });
+    const pickers = ids.length === 1 ? Object.values(runtime(ids[0])) : [];
+    if (pickers.length !== 1 || typeof pickers[0] !== "function") throw new Error("Unsupported Codex emoji picker module");
+    return { React, client, Picker: pickers[0] };
+  }
 
+  async function loadComponents() {
+    const { runtime, React, client } = await loadRuntime();
     // Replay the app's own lazy import of the Appearance settings page. The
     // module ID is the only string the .then() callback passes to the runtime.
     const site = /\(await (Promise\.all\(\[[^\]]*\]\)|[$\w]+\.e\([^()]*\))\.then\([^"]*"([^"]+)"\)\)\)\.GeneralSettings\b/g;
@@ -187,15 +246,37 @@ async function installPageBridge(enabled, loadModule = url => import(url)) {
     return { React, client, Trigger, Menu, Dropdown, Picker };
   }
 
-  function mount(node, element) {
+  function mount(client, node, element) {
     // Preserve each root across requests and external updates.
     let root = roots.get(node);
     if (!root) {
-      root = components.client.createRoot(node);
+      root = client.createRoot(node);
       roots.set(node, root);
     }
     root.render(element);
     node.setAttribute("data-codexdc-picker-state", "ready");
+  }
+
+  function emojiPicker(React, Picker, node) {
+    const value = node.getAttribute("data-codexdc-emoji");
+    function choose(emoji) {
+      node.setAttribute("data-codexdc-emoji", emoji);
+      node.dispatchEvent(new Event("codexdc:emoji-selected", { bubbles: true }));
+    }
+    let element = React.createElement(Picker, {
+      capabilities: { emoji: { selectedEmojis: value ? [value] : [] } },
+      onSelect: choice => choose(choice.value),
+      onClear: value ? () => choose("") : undefined,
+    });
+    // The picker reads the app's language and stores from its contexts. Pass
+    // on the ones around the sidebar.
+    const sidebar = document.querySelector("[data-app-action-sidebar-scroll]");
+    const fiberKey = Object.getOwnPropertyNames(sidebar).find(name => name.startsWith("__reactFiber$"));
+    const CONTEXT_PROVIDER = 10;
+    for (let fiber = sidebar[fiberKey]; fiber; fiber = fiber.return) {
+      if (fiber.tag === CONTEXT_PROVIDER) element = React.createElement(fiber.type, { value: fiber.memoizedProps.value }, element);
+    }
+    return element;
   }
 
   function ColorSelect({ node, value }) {
@@ -244,17 +325,23 @@ async function installPageBridge(enabled, loadModule = url => import(url)) {
   observer.observe(document.body, { childList: true, subtree: true });
   const onRequest = async event => {
     const node = event.target;
-    if (!(node instanceof Element) || !node.matches("[data-codexdc-custom-picker], [data-codexdc-color-select]")) return;
+    if (!(node instanceof Element)
+      || !node.matches("[data-codexdc-custom-picker], [data-codexdc-color-select], [data-codexdc-emoji-picker]")) return;
     try {
+      if (node.matches("[data-codexdc-emoji-picker]")) {
+        const { React, client, Picker } = await (emojiComponents ??= loadEmojiPicker());
+        if (active && node.isConnected) mount(client, node, emojiPicker(React, Picker, node));
+        return;
+      }
       components ??= loadComponents();
       components = await components;
       if (!active || !node.isConnected) return;
-      const { React, Picker } = components;
+      const { React, client, Picker } = components;
       if (node.matches("[data-codexdc-color-select]")) {
-        mount(node, React.createElement(ColorSelect, { node, value: node.getAttribute("data-codexdc-color-value") }));
+        mount(client, node, React.createElement(ColorSelect, { node, value: node.getAttribute("data-codexdc-color-value") }));
         return;
       }
-      mount(node, React.createElement(Picker, {
+      mount(client, node, React.createElement(Picker, {
         color: node.getAttribute("data-codexdc-custom-value"),
         className: "codexdc-project-custom-picker",
         onChange(color) {
@@ -263,24 +350,33 @@ async function installPageBridge(enabled, loadModule = url => import(url)) {
         },
       }));
     } catch (error) {
-      console.error("[project-manager] Settings color picker failed", error);
+      console.error("[project-manager] Picker failed", error);
       node.setAttribute("data-codexdc-picker-state", "error");
     }
   };
   document.addEventListener("codexdc:project-color-picker", onRequest);
   document.addEventListener("codexdc:project-color-select", onRequest);
+  document.addEventListener("codexdc:emoji-picker", onRequest);
   document.addEventListener("codexdc:project-color-thread", onThread, true);
+  document.addEventListener("codexdc:chat-id", onChatId, true);
   document.addEventListener("contextmenu", prepareProjectMenu, true);
   document.addEventListener("keydown", prepareProjectMenu, true);
+  document.addEventListener("contextmenu", prepareChatMenu, true);
+  document.addEventListener("keydown", prepareChatMenu, true);
   globalThis[key] = {
     stop() {
       active = false;
       observer.disconnect();
       document.removeEventListener("codexdc:project-color-picker", onRequest);
       document.removeEventListener("codexdc:project-color-select", onRequest);
+      document.removeEventListener("codexdc:emoji-picker", onRequest);
       document.removeEventListener("codexdc:project-color-thread", onThread, true);
+      document.removeEventListener("codexdc:chat-id", onChatId, true);
       document.removeEventListener("contextmenu", prepareProjectMenu, true);
       document.removeEventListener("keydown", prepareProjectMenu, true);
+      document.removeEventListener("contextmenu", prepareChatMenu, true);
+      document.removeEventListener("keydown", prepareChatMenu, true);
+      chatMenu?.restore();
       for (const entry of projectActions.values()) entry.restore();
       projectActions.clear();
       for (const root of roots.values()) root.unmount();
